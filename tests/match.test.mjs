@@ -1,0 +1,204 @@
+// MATCH agent tests: roles, tactics, AI adaptation, match engine invariants. Run: node tests/match.test.mjs
+import assert from 'node:assert/strict';
+import { R } from '../src/core/rng.js';
+import { loadG, clubByName } from './_load.mjs';
+import * as roles from '../src/engine/roles.js';
+import * as tac from '../src/engine/tactics.js';
+import * as ai from '../src/engine/ai_tactics.js';
+import * as match from '../src/engine/match.js';
+import * as quick from '../src/engine/quicksim.js';
+
+let pass = 0, fail = 0;
+const test = (name, fn) => { try { fn(); pass++; console.log('  ok  ', name); } catch (e) { fail++; console.log('  FAIL', name, '\n      ', e.message); } };
+const G = loadG(3); R.seed(77);
+const cid = n => clubByName(G, n).id;
+const fx = (h, a, extra = {}) => ({ id: Math.floor(R.next() * 1e6), date: G.date, home: h, away: a, compId: 'test', ...extra });
+const setMgr = (clubId, style, flex) => { const m = G.managers[G.clubs[clubId].managerId]; m.style = style; m.flex = flex; };
+
+console.log('roles');
+test('role catalogue is complete', () => {
+  assert.ok(roles.ROLES.length >= 40);
+  for (const id of ['insideForward', 'wideTargetForward', 'raumdeuter', 'pressingForward', 'sweeperKeeper', 'invertedFullBack', 'regista', 'falseNine', 'mezzala', 'segundoVolante', 'libero', 'enganche', 'trequartista']) assert.ok(roles.getRole(id), id);
+  for (const r of roles.ROLES) { assert.ok(r.positions.length && r.duties.length && Object.keys(r.keyAttrs).length, r.id); for (const k of Object.keys(r.effects)) assert.ok(roles.EFFECT_KEYS.includes(k), r.id + ' ' + k); }
+});
+test('roleRating in range and role-sensitive', () => {
+  const haaland = Object.values(G.players).find(p => p.name === 'Erling Haaland');
+  const poach = roles.roleRating(haaland, 'poacher', 'At', 'ST'), tgt = roles.roleRating(haaland, 'targetForward', 'Su', 'ST'), dlp = roles.roleRating(haaland, 'deepLyingPlaymaker', 'Su', 'CM');
+  for (const v of [poach, tgt, dlp]) assert.ok(v >= 1 && v <= 99);
+  assert.ok(poach > dlp + 10, `poacher ${poach} vs DLP ${dlp}`);
+  const sug = roles.roleSuitability(haaland, 'ST'); assert.ok(sug.length > 8 && sug[0].rating >= sug[sug.length - 1].rating);
+});
+test('rolesForSlot returns position-appropriate roles', () => {
+  assert.ok(roles.rolesForSlot('ST').some(r => r.id === 'falseNine'));
+  assert.ok(!roles.rolesForSlot('ST').some(r => r.id === 'invertedFullBack'));
+  assert.ok(roles.rolesForSlot('RW').some(r => r.id === 'insideForward') && roles.rolesForSlot('LW').some(r => r.id === 'wideTargetForward'));
+  assert.ok(roles.rolesForSlot('GK').every(r => r.positions.includes('GK')));
+  assert.ok(roles.rolesForSlot('LAM').some(r => r.id === 'insideForward'));
+});
+
+console.log('tactics');
+test('formations well formed', () => {
+  assert.ok(Object.keys(tac.FORMATIONS).length >= 14);
+  for (const f of Object.values(tac.FORMATIONS)) { assert.equal(f.slots.length, 11, f.id); assert.equal(f.slots[0].pos, 'GK'); for (const s of f.slots) { assert.ok(s.x >= 0 && s.x <= 100 && s.y >= 0 && s.y <= 100); assert.ok(roles.roleAllowed(s.pos, s.role, s.duty), `${f.id} ${s.pos} ${s.role}/${s.duty}`); } }
+});
+test('default tactics valid for every playable club', () => {
+  let n = 0;
+  for (const L of Object.values(G.leagues)) if (L.kind === 'playable') for (const id of L.clubIds) { const t = G.clubs[id].tactic; const e = tac.validateTactic(G, id, t); assert.deepEqual(e, [], G.clubs[id].name + ': ' + e.join(';')); assert.equal(t.bench.length, Math.min(9, G.clubs[id].playerIds.length - 11)); n++; }
+  assert.ok(n > 100);
+});
+test('autoPickLineup skips injured/banned and respects fillOnly', () => {
+  const id = cid('Arsenal'); const t = JSON.parse(JSON.stringify(G.clubs[id].tactic));
+  const p0 = G.players[t.lineup[9]], p1 = G.players[t.lineup[3]];
+  p0.injury = { type: 'x', until: '2027-01-01' }; p1.bans = { 'league:ENG1': 1 };
+  const e = tac.validateTactic(G, id, t, { compGroup: 'league:ENG1' }); assert.ok(e.length >= 2);
+  const t2 = tac.autoPickLineup(G, id, JSON.parse(JSON.stringify(t)), { fillOnly: true, compGroup: 'league:ENG1' });
+  assert.deepEqual(tac.validateTactic(G, id, t2, { compGroup: 'league:ENG1' }), []);
+  assert.ok(!t2.lineup.includes(p0.id) && !t2.lineup.includes(p1.id));
+  assert.equal(t2.lineup.filter((x, i) => x === t.lineup[i]).length, 9);
+  p0.injury = null; p1.bans = {};
+});
+test('rotation changes the XI in minor competitions', () => {
+  const id = cid('Manchester City'); const base = tac.autoPickLineup(G, id, JSON.parse(JSON.stringify(G.clubs[id].tactic)), { fast: true });
+  let diff = 0; for (let k = 0; k < 10; k++) { const r = tac.autoPickLineup(G, id, JSON.parse(JSON.stringify(G.clubs[id].tactic)), { fast: true, rotate: true, rotateAmount: 1.5 }); diff += r.lineup.filter((x, i) => x !== base.lineup[i]).length; }
+  assert.ok(diff > 8, 'rotation diff ' + diff);
+});
+test('validateTactic catches problems', () => {
+  const id = cid('Arsenal'); const t = JSON.parse(JSON.stringify(G.clubs[id].tactic));
+  t.lineup[4] = t.lineup[5]; assert.ok(tac.validateTactic(G, id, t).some(e => /twice/.test(e)));
+  const t3 = JSON.parse(JSON.stringify(G.clubs[id].tactic)); t3.lineup[0] = t3.lineup[8]; assert.ok(tac.validateTactic(G, id, t3).length > 0);
+});
+test('tacticProfile reflects instructions and players', () => {
+  const id = cid('Arsenal'); const t = JSON.parse(JSON.stringify(G.clubs[id].tactic));
+  const a = tac.tacticProfile(G, id, t, { fresh: true }); t.oop.press = 5; t.oop.block = 'high'; const b = tac.tacticProfile(G, id, t, { fresh: true });
+  assert.ok(b.pressLvl > a.pressLvl && b.line > a.line); assert.ok(a.defQ > 60 && a.defQ < 95 && a.rest >= 0 && a.rest <= 1);
+});
+
+console.log('AI tactics');
+const bigId = cid('Manchester City'), minnowId = cid('Hull'), midId = cid('Brentford'), mid2 = cid('Fulham'), arsId = cid('Arsenal'), weak2 = cid('Coventry');
+test('mid-table side vs elite side sits in a low/mid block and counters', () => {
+  setMgr(midId, 'possession', 0.7);
+  const t = ai.chooseMatchTactic(G, midId, fx(bigId, midId));
+  assert.ok(t.oop.block !== 'high', t.meta.label); assert.ok(t.ip.mentality <= 3 && t.oop.press <= 3, t.meta.label); assert.ok(t.ip.counter, t.meta.label);
+});
+test('same side vs a weaker side presses high on the front foot', () => {
+  const t = ai.chooseMatchTactic(G, midId, fx(midId, minnowId));
+  assert.equal(t.oop.block, 'high', t.meta.label); assert.ok(t.ip.mentality >= 5 && t.oop.press >= 4, t.meta.label); assert.ok(!t.ip.counter);
+});
+test('away underdogs are more cautious than home underdogs', () => {
+  const home = ai.chooseMatchTactic(G, midId, fx(midId, arsId)), away = ai.chooseMatchTactic(G, midId, fx(arsId, midId));
+  assert.ok(away.meta.C > home.meta.C, `${away.meta.C} vs ${home.meta.C}`);
+});
+test('two weak sides do not park the bus', () => {
+  setMgr(minnowId, 'park_bus', 0.6); setMgr(weak2, 'pragmatic', 0.6);
+  const t = ai.chooseMatchTactic(G, minnowId, fx(minnowId, weak2)); assert.notEqual(t.oop.block, 'low', t.meta.label); assert.ok(t.ip.mentality >= 3);
+});
+test('two elite sides: front foot, no low block', () => {
+  setMgr(bigId, 'possession', 0.9); setMgr(arsId, 'possession', 0.9);
+  for (const [h, a] of [[bigId, arsId], [arsId, bigId]]) { const t = ai.chooseMatchTactic(G, a, fx(h, a)); assert.notEqual(t.oop.block, 'low', t.meta.label); assert.ok(t.ip.mentality >= 4, t.meta.label); }
+});
+test('elite side vs minnow: possession + high line + high press', () => {
+  const t = ai.chooseMatchTactic(G, bigId, fx(bigId, minnowId)); assert.equal(t.oop.block, 'high'); assert.ok(t.oop.press >= 4); assert.ok(t.ip.mentality >= 5); assert.notEqual(t.ip.passing, 'direct');
+});
+test('stubborn managers adapt less than flexible ones', () => {
+  setMgr(midId, 'park_bus', 0.05); const stub = ai.chooseMatchTactic(G, midId, fx(midId, minnowId)); setMgr(midId, 'park_bus', 1); const flex = ai.chooseMatchTactic(G, midId, fx(midId, minnowId));
+  assert.ok(flex.ip.mentality > stub.ip.mentality, `${flex.ip.mentality} vs ${stub.ip.mentality}`); assert.ok(flex.oop.press >= stub.oop.press);
+  setMgr(midId, 'possession', 0.7);
+});
+test('second leg: protecting an aggregate lead is more cautious than trailing', () => {
+  G.fixtures[777001] = { id: 777001, home: mid2, away: midId, result: { hg: 0, ag: 2 } }; // mid2 lost 0-2 at home -> midId lead by 2
+  const lead = ai.chooseMatchTactic(G, midId, fx(midId, mid2, { leg: 2, firstLegId: 777001, ko: true }));
+  const trail = ai.chooseMatchTactic(G, mid2, fx(midId, mid2, { leg: 2, firstLegId: 777001, ko: true }));
+  assert.ok(lead.meta.C > trail.meta.C + 0.6, `${lead.meta.C} ${trail.meta.C}`); delete G.fixtures[777001];
+});
+test('inMatchAdjust: chasing and protecting', () => {
+  const t = ai.chooseMatchTactic(G, midId, fx(midId, mid2));
+  const chase = ai.inMatchAdjust({ tactic: t, minute: 80, goalDiff: -1, redOwn: 0, redOpp: 0, agg: null, ko: false, flex: 0.7, style: 'possession', C0: 0, gap: 0 });
+  assert.ok(chase && chase.ip.mentality > t.ip.mentality && chase.subMode === 'attack');
+  const prot = ai.inMatchAdjust({ tactic: t, minute: 82, goalDiff: 1, redOwn: 0, redOpp: 0, agg: null, ko: false, flex: 0.7, style: 'possession', C0: 0.3, gap: -2 });
+  assert.ok(prot && prot.ip.mentality < t.ip.mentality && prot.ip.timeWasting && prot.subMode === 'defend');
+  const red = ai.inMatchAdjust({ tactic: t, minute: 30, goalDiff: 0, redOwn: 1, redOpp: 0, agg: null, ko: false, flex: 0.7, style: 'x', C0: 0, gap: 0 });
+  assert.ok(red && red.ip.mentality < t.ip.mentality);
+  assert.equal(ai.inMatchAdjust({ tactic: t, minute: 20, goalDiff: 0, redOwn: 0, redOpp: 0, agg: null, ko: false, flex: 0.7, style: 'x', C0: 0, gap: 0 }), null);
+});
+test('describeTactic labels', () => {
+  const t = ai.chooseMatchTactic(G, midId, fx(bigId, midId)); assert.match(ai.describeTactic(t), /Low block|Mid block/); assert.match(ai.describeTactic(ai.chooseMatchTactic(G, bigId, fx(bigId, minnowId))), /High press/);
+});
+
+console.log('match engine');
+const sampleFix = () => fx(arsId, cid('Chelsea'));
+test('report has the SPEC shape and sane values', () => {
+  const f = sampleFix(); const rep = match.simulate(G, f, ai.chooseMatchTactic(G, f.home, f), ai.chooseMatchTactic(G, f.away, f), {});
+  for (const k of ['fixtureId', 'hg', 'ag', 'events', 'stats', 'ratings', 'motm', 'lineups', 'tacticsUsed', 'analysis', 'injuries', 'cards', 'minutes']) assert.ok(k in rep, k);
+  for (const s of [rep.stats.home, rep.stats.away]) for (const k of ['poss', 'shots', 'sot', 'xg', 'passes', 'passPct', 'tackles', 'fouls', 'corners', 'offsides', 'ppda', 'fieldTilt', 'bigChances']) assert.ok(Number.isFinite(s[k]), k);
+  assert.ok(Math.abs(rep.stats.home.poss + rep.stats.away.poss - 100) <= 1);
+  const goals = rep.events.filter(e => ['goal', 'pen_goal', 'own_goal'].includes(e.type)); assert.equal(goals.length, rep.hg + rep.ag);
+  assert.equal(rep.lineups.home.xi.length, 11); assert.equal(rep.lineups.away.xi.length, 11);
+  for (const [id, r] of Object.entries(rep.ratings)) assert.ok(r >= 4 && r <= 10, id + ' ' + r);
+  assert.ok(rep.ratings[rep.motm] >= 6.5); assert.ok(rep.analysis.length >= 3 && rep.analysis.length <= 6);
+  for (const m of Object.values(rep.minutes)) assert.ok(m >= 0 && m <= 90);
+  assert.equal(Object.keys(rep.minutes).length, 22 + rep.events.filter(e => e.type === 'sub').length);
+});
+test('simulate does not mutate G and is deterministic for a seed', () => {
+  const f = sampleFix(), th = ai.chooseMatchTactic(G, f.home, f), ta = ai.chooseMatchTactic(G, f.away, f);
+  const snap = JSON.stringify([G.clubs[f.home], G.clubs[f.away], G.clubs[f.home].playerIds.map(i => G.players[i]), G.clubs[f.away].playerIds.map(i => G.players[i]), th, ta]);
+  R.seed(5); const a = match.simulate(G, f, th, ta, {}); R.seed(5); const b = match.simulate(G, f, th, ta, {});
+  assert.equal(JSON.stringify(a), JSON.stringify(b));
+  assert.equal(JSON.stringify([G.clubs[f.home], G.clubs[f.away], G.clubs[f.home].playerIds.map(i => G.players[i]), G.clubs[f.away].playerIds.map(i => G.players[i]), th, ta]), snap);
+});
+test('knockout fixtures never end level; extra time and penalties occur', () => {
+  let et = 0, pens = 0; const a = cid('Fulham'), b = cid('Brentford');
+  for (let i = 0; i < 200; i++) { const f = fx(a, b, { ko: true }); const rep = match.simulate(G, f, ai.chooseMatchTactic(G, a, f), ai.chooseMatchTactic(G, b, f), {}); assert.ok(rep.winner === a || rep.winner === b); if (rep.et) et++; if (rep.pens) { pens++; assert.ok(rep.pens.h !== rep.pens.a); assert.equal(rep.hg, rep.ag); } else if (!rep.et) assert.notEqual(rep.hg, rep.ag); for (const m of Object.values(rep.minutes)) assert.ok(m <= 120); }
+  assert.ok(et > 20 && pens > 5, `et ${et} pens ${pens}`);
+});
+test('second leg decided on aggregate', () => {
+  const a = cid('Fulham'), b = cid('Brentford'); G.fixtures[888001] = { id: 888001, home: b, away: a, result: { hg: 2, ag: 0 } }; // a trails 0-2
+  let aWins = 0; for (let i = 0; i < 120; i++) { const f = fx(a, b, { ko: true, leg: 2, firstLegId: 888001 }); const rep = match.simulate(G, f, ai.chooseMatchTactic(G, a, f), ai.chooseMatchTactic(G, b, f), {}); const agg = rep.hg - rep.ag - 2; if (rep.winner === a) { aWins++; assert.ok(agg > 0 || (agg === 0 && rep.pens)); } else assert.ok(agg < 0 || (agg === 0 && rep.pens)); }
+  assert.ok(aWins < 75, "aWins " + aWins); delete G.fixtures[888001];
+});
+test('speed: under 3.5 ms per match', () => {
+  const f = sampleFix(), th = ai.chooseMatchTactic(G, f.home, f), ta = ai.chooseMatchTactic(G, f.away, f); const t0 = process.hrtime.bigint();
+  for (let i = 0; i < 300; i++) match.simulate(G, f, th, ta, {}); const ms = Number(process.hrtime.bigint() - t0) / 1e6 / 300; console.log('       ms/match', ms.toFixed(2)); assert.ok(ms < 3.5, ms + ' ms');
+});
+test('tactics matter: high line concedes more chances to a pacey counter side than a deep line', () => {
+  const a = cid('Fulham'), b = cid('Liverpool'); let hi = 0, lo = 0;
+  for (let i = 0; i < 250; i++) for (const mode of [0, 1]) {
+    const f = fx(a, b); const th = JSON.parse(JSON.stringify(ai.chooseMatchTactic(G, a, f))), ta = JSON.parse(JSON.stringify(ai.chooseMatchTactic(G, b, f)));
+    ta.ip.counter = true; ta.ip.passing = 'direct'; th.ip.mentality = 4;
+    if (mode) Object.assign(th.oop, { block: 'high', line: 'higher', press: 3, offsideTrap: false }); else Object.assign(th.oop, { block: 'low', line: 'deeper', press: 2 });
+    const rep = match.simulate(G, f, th, ta, { noAI: true }); if (mode) hi += rep.stats.away.xg; else lo += rep.stats.away.xg;
+  }
+  assert.ok(hi > lo * 1.15, `high ${hi / 250} deep ${lo / 250}`);
+});
+test('pressing wins more turnovers against poor build-up than against press-resistant sides', () => {
+  const ids = G.leagues.ENG1.clubIds; const prof = ids.map(id => [id, tac.tacticProfile(G, id, G.clubs[id].tactic, { fresh: true }).pressRes]).sort((x, y) => x[1] - y[1]); const poor = prof[0][0], good = prof[prof.length - 1][0], me = cid('Fulham');
+  const run = opp => { let s = 0; for (let i = 0; i < 200; i++) { const f = fx(me, opp); const th = JSON.parse(JSON.stringify(G.clubs[me].tactic)), ta = JSON.parse(JSON.stringify(G.clubs[opp].tactic)); Object.assign(th.oop, { block: 'high', line: 'higher', press: 5 }); Object.assign(ta.ip, { passing: 'short', buildUp: 'playOut' }); s += match.simulate(G, f, th, ta, { noAI: true }).stats.home.highTurnovers; } return s / 200; };
+  const a = run(poor), b = run(good); assert.ok(a > b * 1.2, `poor ${a} good ${b}`);
+});
+test('low block vs elite possession: favourite has the ball but fewer/lower-quality chances than vs open play', () => {
+  let poss = 0, xgLow = 0, xgOpen = 0; const n = 200;
+  for (let i = 0; i < n; i++) for (const mode of [0, 1]) {
+    const f = fx(bigId, minnowId); const th = JSON.parse(JSON.stringify(ai.chooseMatchTactic(G, bigId, f))), ta = JSON.parse(JSON.stringify(ai.chooseMatchTactic(G, minnowId, f)));
+    if (mode) Object.assign(ta.oop, { block: 'low', line: 'deeper', press: 1 }); else Object.assign(ta.oop, { block: 'high', line: 'higher', press: 3 });
+    const rep = match.simulate(G, f, th, ta, { noAI: true }); if (mode) { poss += rep.stats.home.poss; xgLow += rep.stats.home.xg; } else xgOpen += rep.stats.home.xg;
+  }
+  assert.ok(poss / n > 54, 'possession ' + poss / n); assert.ok(xgLow < xgOpen * 0.95, `low ${xgLow / n} open ${xgOpen / n}`);
+});
+test('applyReport updates players (minutes, goals, cards, bans, injuries, fitness)', () => {
+  let rep, f;
+  for (let i = 0; i < 200; i++) { f = fx(arsId, cid('Chelsea')); G.comps.test = { id: 'ENG1-2026', type: 'league', leagueId: 'ENG1' }; f.compId = 'test'; rep = match.simulate(G, f, ai.chooseMatchTactic(G, f.home, f), ai.chooseMatchTactic(G, f.away, f), {}); if (rep.cards.some(c => c.red) && rep.hg + rep.ag > 0) break; }
+  const ids = Object.keys(rep.minutes).map(Number); const before = ids.map(id => ({ id, apps: G.players[id].season.apps, mins: G.players[id].season.mins, fit: G.players[id].fitness }));
+  match.applyReport(G, f, rep);
+  for (const b of before) { const p = G.players[b.id]; assert.equal(p.season.apps, b.apps + 1); assert.equal(p.season.mins, b.mins + rep.minutes[b.id]); assert.ok(p.fitness < b.fit || b.fit <= 20); }
+  const g = rep.events.filter(e => e.type === 'goal' || e.type === 'pen_goal').length; assert.equal(ids.reduce((s, id) => s + G.players[id].season.goals, 0) >= g, true);
+  for (const c of rep.cards) if (c.red) assert.ok(G.players[c.playerId].bans['league:ENG1'] >= 1);
+  assert.ok(G.players[ids[0]].ratings.length >= 1);
+  for (const id of ids) { const p = G.players[id]; p.season = { apps: 0, starts: 0, mins: 0, goals: 0, assists: 0, cs: 0, yc: 0, rc: 0, ratingSum: 0, motm: 0 }; p.bans = {}; p.yellows = {}; p.injury = null; p.fitness = 100; p.ratings = []; }
+});
+test('quicksim returns plausible results incl. KO handling', () => {
+  const L = G.leagues.ENG2; let g = 0, n = 0; for (let i = 0; i < 400; i++) { const h = R.pick(L.clubIds), a = R.pick(L.clubIds); if (h === a) continue; const r = quick.simulate(G, fx(h, a)); g += r.hg + r.ag; n++; assert.equal(r.scorers.length, r.hg + r.ag); }
+  assert.ok(g / n > 2.2 && g / n < 3.3);
+  for (let i = 0; i < 100; i++) { const r = quick.simulate(G, fx(L.clubIds[0], L.clubIds[1], { ko: true })); assert.ok(r.winner != null); }
+});
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
