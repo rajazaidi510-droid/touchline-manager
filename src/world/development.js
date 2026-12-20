@@ -4,6 +4,7 @@ import { diffDays, addDays, seasonOf, age as ageOn } from '../core/date.js';
 import { clamp } from '../core/util.js';
 import { ovr, formulaOvr, POSITIONS, ATTR_KEYS } from '../engine/ratings.js';
 import { pushMsg, removeFromClub } from './market_util.js';
+import * as TR from './training.js';
 
 // attribute importance per position, derived from the shared rating formula (linear)
 const PW = {};
@@ -107,9 +108,10 @@ export function monthly(G) {
       const tf = 0.32 + 0.85 * hash01("dev", p.id); // personal development trajectory (late bloomers / stallers)
       const mult = tf * play * (1 + clamp((avgR - 6.8) * 0.15, -0.15, 0.2)) * (0.88 + 0.24 * prestige / 100) * (club ? mgrYouth[club.id] : 0.9);
       mv = gap * (GF[a] ?? 0.3) * mult / 12 * 1.12 + R.normal(0, 0.06 * Math.sqrt(gap));
+      if (p.training) mv *= 1 - TR.growthShare(G, p, mv); // focused training replaces part of the normal growth (no free doubling)
     } else if (a >= 29) {
       const dec = declineFor(a, p.pos);
-      mv = dec / 12 * (1.1 - 0.2 * prestige / 100) * (1 - 0.15 * (share - 0.5)) + R.normal(0, 0.05);
+      mv = dec / 12 * (1.1 - 0.2 * prestige / 100) * (1 - 0.15 * (share - 0.5)) * (p.training ? 0.92 : 1) + R.normal(0, 0.05);
     } else mv = R.normal(0, 0.04);
     p.dv = (p.dv || 0) + mv;
     if (p.dv >= 1) { const n = Math.floor(p.dv); p.dv -= n; adjustOvr(p, Math.min(n, Math.max(0, p.pot - o + 1))); }

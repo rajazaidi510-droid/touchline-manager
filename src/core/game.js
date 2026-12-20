@@ -17,6 +17,7 @@ import * as transfers from '../world/transfers.js';
 import * as development from '../world/development.js';
 import * as retraining from '../world/retraining.js';
 import * as managers from '../world/managers.js';
+import * as training from '../world/training.js';
 
 const arr = x => (Array.isArray(x) ? x : []);
 
@@ -114,7 +115,7 @@ export function advanceDay(G) {
 
   const oldSeason = G.season;
   G.date = addDays(G.date, 1);
-  if (dow(G.date) === 1) { finance.weekly(G); valuation.weekly(G); development.weekly(G); pruneReports(G); }
+  if (dow(G.date) === 1) { finance.weekly(G); valuation.weekly(G); development.weekly(G); training.weekly(G); pruneReports(G); }
   if (dayOfMonth(G.date) === 1) { board.monthly(G); managers.monthly(G); development.monthly(G); }
   if (month(G.date) === 7 && dayOfMonth(G.date) === 1) {
     season.rollover(G);

@@ -2,13 +2,14 @@
 import { R } from '../core/rng.js';
 import { clamp, sum } from '../core/util.js';
 import { month, dayOfMonth } from '../core/date.js';
+import { pushMsg } from './market_util.js';
 
 const WAGE_SHARE = 0.58;      // wage bill / revenue used by the data generator
 const OTHER_COST = 0.30;      // stadium, staff, youth, travel as share of revenue
 const TV_MERIT = 0.25, TV_FACILITY = 0.25;   // share of the TV pool (rest is equal share)
 
 /** Blank per-season finance record. */
-export const blankFin = () => ({ tv: 0, gate: 0, commercial: 0, prize: 0, sales: 0, wages: 0, purchases: 0, other: 0 });
+export const blankFin = () => ({ tv: 0, gate: 0, commercial: 0, prize: 0, sales: 0, wages: 0, purchases: 0, other: 0, bonuses: 0, fees: 0, instalmentsOut: 0, instalmentsIn: 0, addOnsOut: 0, addOnsIn: 0 });
 const fin = c => (c.seasonFin ||= blankFin());
 
 /** Estimated annual revenue of a club (cached on the club, refreshed at season rollover). */
@@ -52,6 +53,7 @@ export function wageBills(G) {
 
 /** Weekly finance tick (Mondays): wages, running costs, commercial income, TV installments, debt rules. */
 export function weekly(G) {
+  payPayables(G); checkClauses(G);
   const bills = wageBills(G);
   const payTv = (month(G.date) <= 5 || month(G.date) >= 8) && dayOfMonth(G.date) <= 7;
   const tvShares = payTv ? tvInstallments(G) : null;
@@ -102,6 +104,7 @@ export function payMerit(G, leagueId, rows) {
 
 /** Gate receipts and attendance for the home club of a played match. */
 export function onMatch(G, fixture, report) {
+  if (report) matchBonuses(G, fixture, report);
   const c = G.clubs[fixture.home]; if (!c) return null;
   const comp = G.comps[fixture.compId];
   if (fixture.neutral || !comp || comp.type === 'intercontinental') return null;
@@ -126,9 +129,9 @@ export function onMatch(G, fixture, report) {
 export function clubFinanceSummary(G, clubId) {
   const c = G.clubs[clubId]; if (!c) return null;
   const f = fin(c), rev = revEst(G, c), bills = c.wageBill ?? Math.round(sum(c.playerIds, id => G.players[id]?.contract?.wage || 0));
-  const income = { tv: f.tv, gate: f.gate, commercial: f.commercial, prize: f.prize, sales: f.sales };
+  const income = { tv: f.tv, gate: f.gate, commercial: f.commercial, prize: f.prize, sales: f.sales, instalments: f.instalmentsIn || 0, addOns: f.addOnsIn || 0 };
   income.total = sum(Object.values(income));
-  const expenses = { wages: f.wages, purchases: f.purchases, other: f.other || 0 };
+  const expenses = { wages: f.wages, purchases: f.purchases, other: f.other || 0, bonuses: f.bonuses || 0, fees: f.fees || 0, instalments: f.instalmentsOut || 0, addOns: f.addOnsOut || 0 };
   expenses.total = sum(Object.values(expenses));
   const status = c.balance < -0.25 * rev ? 'crisis' : c.balance < 0 ? 'debt' : c.balance < 0.1 * rev ? 'tight' : 'healthy';
   return {
@@ -136,5 +139,107 @@ export function clubFinanceSummary(G, clubId) {
     wageRatio: c.wageBudget ? bills / c.wageBudget : 0, wageHeadroom: c.wageBudget - bills, estRevenue: rev, status,
     income, expenses, net: income.total - expenses.total, history: (c.finHistory || []).slice(-5),
     recentPrizes: (c.prizeLog || []).slice(-8),
+    payables: payablesOf(G, clubId),
   };
+}
+
+// ---------------- v2: transfer money flows & contract bonuses ----------------
+const addMonths = (date, n) => { let y = +date.slice(0, 4), m = +date.slice(5, 7) - 1 + n, d = +date.slice(8, 10); y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; d = Math.min(d, 28); return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`; };
+const isUser = (G, ...ids) => G.userClubId != null && ids.includes(G.userClubId);
+
+/** Create monthly payables for an instalment deal: `months` equal payments from `from` to `to`, first one month after `date`. */
+export function schedulePayables(G, from, to, amount, months, date, ref) {
+  amount = Math.round(amount); months = Math.max(1, Math.round(months)); if (!(amount > 0)) return;
+  const list = (G.market.payables ||= []); const each = Math.floor(amount / months); let rest = amount;
+  for (let i = 1; i <= months; i++) { const a = i === months ? rest : each; rest -= a; list.push({ from, to, amount: a, due: addMonths(date, i), ref }); }
+}
+
+/** Pay every instalment due on or before today (from-club balance down, to-club balance up). Returns number paid. */
+export function payPayables(G) {
+  const list = G.market.payables; if (!list || !list.length) return 0;
+  let n = 0; const keep = [];
+  for (const x of list) {
+    if (x.due > G.date) { keep.push(x); continue; }
+    const a = G.clubs[x.from], b = G.clubs[x.to];
+    if (a) { a.balance -= x.amount; fin(a).instalmentsOut = (fin(a).instalmentsOut || 0) + x.amount; }
+    if (b) { b.balance += x.amount; b.transferBudget += x.amount * 0.7; fin(b).instalmentsIn = (fin(b).instalmentsIn || 0) + x.amount; }
+    n++;
+  }
+  G.market.payables = keep; return n;
+}
+
+/** Outstanding payables of a club: {owes:[...], owed:[...], totalOwes, totalOwed}. */
+export function payablesOf(G, clubId) {
+  const list = G.market.payables || []; const owes = [], owed = [];
+  for (const x of list) { if (x.from === clubId) owes.push(x); else if (x.to === clubId) owed.push(x); }
+  return { owes, owed, totalOwes: sum(owes, x => x.amount), totalOwed: sum(owed, x => x.amount) };
+}
+
+/** Spend on a bonus/fee category (kind: 'bonuses' | 'fees'). */
+export function payOut(G, clubId, kind, amount) { const c = G.clubs[clubId]; if (!c || !(amount > 0)) return; amount = Math.round(amount); c.balance -= amount; fin(c)[kind] = (fin(c)[kind] || 0) + amount; }
+
+const CS_POS = new Set(['GK', 'CB', 'LB', 'RB', 'LWB', 'RWB', 'CDM']);
+/** Appearance / goal / clean-sheet bonuses for the players that appeared in a match report. */
+function matchBonuses(G, fixture, report) {
+  const mins = report.minutes; if (!mins) return;
+  let goals = null;
+  for (const id in mins) {
+    if (!(mins[id] > 0)) continue;
+    const p = G.players[id]; if (!p || !p.contract || p.clubId == null) continue;
+    const k = p.contract; if (!(k.appearanceFee || k.goalBonus || k.cleanSheetBonus)) continue;
+    const payer = p.loan ? p.loan.fromClubId : p.clubId;
+    let amt = k.appearanceFee || 0;
+    if (k.goalBonus) {
+      if (!goals) { goals = {}; for (const e of report.events || []) if (e.type === 'goal' || e.type === 'pen_goal') goals[e.player] = (goals[e.player] || 0) + 1; }
+      amt += (goals[id] || 0) * k.goalBonus;
+    }
+    if (k.cleanSheetBonus && mins[id] >= 60 && CS_POS.has(p.pos)) {
+      const against = p.clubId === fixture.home ? report.ag : p.clubId === fixture.away ? report.hg : null;
+      if (against === 0) amt += k.cleanSheetBonus;
+    }
+    if (amt > 0) payOut(G, payer, 'bonuses', amt);
+  }
+}
+
+/** Yearly loyalty bonuses (paid on 1 July to players still under contract). Idempotent per year. */
+export function payLoyalty(G) {
+  const y = +G.date.slice(0, 4); if (G.market.loyaltyYear === y) return 0;
+  G.market.loyaltyYear = y; let tot = 0;
+  for (const c of Object.values(G.clubs)) for (const id of c.playerIds) {
+    const p = G.players[id]; const b = p?.contract?.loyaltyBonus; if (!(b > 0) || p.contract.until < G.date) continue;
+    payOut(G, p.loan ? p.loan.fromClubId : c.id, 'bonuses', b); if (isUser(G, c.id)) tot += b;
+  }
+  if (tot > 0) pushMsg(G, { type: 'finance', title: 'Loyalty bonuses paid', body: `Loyalty bonuses totalling ${Math.round(tot).toLocaleString('en')} euros were paid to your players.` });
+  return tot;
+}
+
+const careerTotal = (p, k) => (p.season?.[k] || 0) + (p.career || []).reduce((s, x) => s + (x[k] || 0), 0);
+/** Weekly check of add-on clauses on players (apps, goals, intl caps, UCL qualification, league title). Pays each clause once. */
+export function checkClauses(G) {
+  const ids = G.market.clauseIds; if (!ids || !ids.length) return 0;
+  const keepIds = []; let paid = 0;
+  const last = G.history?.seasons?.[G.history.seasons.length - 1];
+  const ucl = G.comps?.[`UCL-${G.season}`];
+  for (const id of ids) {
+    const p = G.players[id]; if (!p || !p.clauses) continue;
+    let open = false;
+    for (const c of p.clauses) {
+      if (c.paid) continue;
+      if (p.clubId !== c.payFrom && !(p.loan && p.loan.fromClubId === c.payFrom)) { c.paid = true; c.voided = true; continue; } // player left: clause lapses
+      let hit = false;
+      if (c.type === 'apps' || c.type === 'goals') { const t = careerTotal(p, c.type); if (c.last == null) c.last = t; c.prog = (c.prog || 0) + Math.max(0, t - c.last); c.last = t; hit = c.prog >= c.threshold; }
+      else if (c.type === 'intlCaps') { const t = p.intl?.caps || 0; if (c.last == null) c.last = t; c.prog = (c.prog || 0) + Math.max(0, t - c.last); c.last = t; hit = c.prog >= (c.threshold || 1); }
+      else if (c.type === 'ucl') hit = !!(ucl && ucl.clubIds.includes(c.payFrom));
+      else if (c.type === 'league') { const lg = G.clubs[c.payFrom]?.leagueId; hit = !!(last && last.season >= (c.sinceSeason ?? 0) && lg && last.winners?.[lg] === c.payFrom && last.season > (c.lastPaidSeason ?? -1)); }
+      if (hit) {
+        const a = G.clubs[c.payFrom], b = G.clubs[c.payTo], amt = Math.round(c.amount);
+        if (a) { a.balance -= amt; fin(a).addOnsOut = (fin(a).addOnsOut || 0) + amt; }
+        if (b) { b.balance += amt; b.transferBudget += amt * 0.7; fin(b).addOnsIn = (fin(b).addOnsIn || 0) + amt; }
+        c.paid = true; c.paidOn = G.date; paid++;
+        if (isUser(G, c.payFrom, c.payTo)) pushMsg(G, { type: 'finance', title: `Add-on triggered: ${p.name}`, body: `The ${c.type} add-on for ${p.name} has been met. ${a?.name} pay ${b?.name} ${amt.toLocaleString('en')} euros.` });
+      } else open = true;
+    }
+    if (open) keepIds.push(id);
+  }
+  G.market.clauseIds = keepIds; return paid;
 }

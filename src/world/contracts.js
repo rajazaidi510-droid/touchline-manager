@@ -4,6 +4,7 @@ import { dow, diffDays, addDays } from '../core/date.js';
 import { clamp } from '../core/util.js';
 import { ovr, age as ageOf } from '../engine/ratings.js';
 import * as V from './valuation.js';
+import * as F from './finance.js';
 import { pushMsg, untilFor, yearsLeft, wageBill, movePlayer, defaultYears, removeFromClub } from './market_util.js';
 
 const nearest50 = x => Math.max(50, Math.round(x / 50) * 50);
@@ -34,7 +35,62 @@ function roleAt(G, p) {
   return { role: better < 12 ? 'key' : better < 19 ? 'rotation' : 'fringe', rank: better };
 }
 
-/** What a player asks for to extend his contract: {wage, years, releaseClause, willing, reason, role}. */
+export const ROLES = ['prospect', 'backup', 'rotation', 'first', 'key'];
+/** Squad role a player deserves at a club by ability rank: 'key' | 'first' | 'rotation' | 'backup' | 'prospect'. */
+export function deservedRole(G, p, clubId = p.clubId) {
+  const c = G.clubs[clubId]; if (!c) return 'rotation';
+  const o = ovr(p); let better = 0;
+  for (const id of c.playerIds) { if (id === p.id) continue; const q = G.players[id]; if (q && ovr(q) > o) better++; }
+  const a = ageOf(p, G.date);
+  if (better < 5) return 'key'; if (better < 11) return 'first'; if (better < 16) return 'rotation';
+  return a <= 21 ? 'prospect' : better < 22 ? 'backup' : 'prospect';
+}
+/** Expected yearly appearances / goals / clean sheets for a promised role and position. */
+export function expectedUse(role, pos) {
+  const apps = { key: 40, first: 32, rotation: 20, backup: 8, prospect: 4 }[role] ?? 20;
+  const gr = { ST: .42, LW: .26, RW: .26, CAM: .22, LM: .18, RM: .18, CM: .08, CDM: .04, CB: .05, LB: .04, RB: .04, LWB: .05, RWB: .05, GK: 0 }[pos] ?? .1;
+  const cs = ['GK', 'CB', 'LB', 'RB', 'LWB', 'RWB', 'CDM'].includes(pos) ? apps * 0.33 : 0;
+  return { apps, goals: apps * gr, cs };
+}
+/** Weekly-equivalent value (euros) a player puts on a contract package: wage plus partly valued bonuses. */
+export function packageWeekly(t, pos, years = t.years || 3) {
+  const u = expectedUse(t.role || 'first', pos);
+  return (t.wage || 0) + 0.9 * (t.signingFee || 0) / (52 * Math.max(1, years)) + 0.8 * (t.loyaltyBonus || 0) / 52
+    + 0.85 * (t.appearanceFee || 0) * u.apps / 52 + 0.7 * (t.goalBonus || 0) * u.goals / 52 + 0.7 * (t.cleanSheetBonus || 0) * u.cs / 52;
+}
+/** Multiplier on package value for promised role vs deserved role (promising less than he deserves annoys him). */
+export function roleFactor(promised, deserved) {
+  const d = ROLES.indexOf(promised) - ROLES.indexOf(deserved);
+  return d < 0 ? 1 + 0.05 * d : 1 + Math.min(0.04, 0.02 * d);
+}
+/** Slider ranges for contract Terms given a wage wish and a player value. */
+export function termRanges(wage, value) {
+  const ws = wage >= 5e4 ? 1000 : wage >= 1e4 ? 500 : 100;
+  const rnd = (x, st) => Math.round(x / st) * st;
+  return {
+    wage: { min: Math.max(ws, rnd(wage * 0.4, ws)), max: rnd(wage * 2.5, ws), step: ws },
+    years: { min: 1, max: 5, step: 1 },
+    signingFee: { min: 0, max: rnd(wage * 30, 5000), step: 5000 },
+    loyaltyBonus: { min: 0, max: rnd(wage * 30, 5000), step: 5000 },
+    appearanceFee: { min: 0, max: rnd(Math.max(1000, wage * 0.6), 500), step: 500 },
+    goalBonus: { min: 0, max: rnd(Math.max(1000, wage * 1.2), 500), step: 500 },
+    cleanSheetBonus: { min: 0, max: rnd(Math.max(1000, wage * 0.6), 500), step: 500 },
+    releaseClause: { min: rnd(value * 1.0, 1e5), max: rnd(Math.max(value * 6, 1e6), 1e5), step: 1e5, optional: true },
+    agentFee: { min: 0, max: rnd(Math.max(5e4, value * 0.1), 1e4), step: 1e4 },
+    role: ROLES.slice().reverse(),
+  };
+}
+const nz = (x, d = 0) => (Number.isFinite(+x) && x != null ? +x : d);
+/** Normalise any partial terms object to a full Terms. */
+export function fullTerms(t = {}, base = {}) {
+  const o = { wage: nz(t.wage, base.wage ?? 0), years: clamp(Math.round(nz(t.years, base.years ?? 3)), 1, 5), signingFee: Math.max(0, nz(t.signingFee, base.signingFee ?? 0)), loyaltyBonus: Math.max(0, nz(t.loyaltyBonus, base.loyaltyBonus ?? 0)),
+    appearanceFee: Math.max(0, nz(t.appearanceFee, base.appearanceFee ?? 0)), goalBonus: Math.max(0, nz(t.goalBonus, base.goalBonus ?? 0)), cleanSheetBonus: Math.max(0, nz(t.cleanSheetBonus, base.cleanSheetBonus ?? 0)),
+    releaseClause: t.releaseClause === undefined ? (base.releaseClause ?? null) : (t.releaseClause ? Math.round(t.releaseClause) : null), agentFee: Math.max(0, nz(t.agentFee, base.agentFee ?? 0)), role: ROLES.includes(t.role) ? t.role : (base.role || 'first') };
+  o.wage = Math.round(o.wage);
+  return o;
+}
+
+/** What a player asks for to extend his contract: Terms plus {willing, reason, currentWage, currentUntil, market, ranges}. */
 export function renewalDemand(G, playerId) {
   const p = G.players[playerId]; if (!p || p.clubId == null) return null;
   const c = G.clubs[p.clubId], a = ageOf(p, G.date), o = ovr(p);
@@ -55,39 +111,49 @@ export function renewalDemand(G, playerId) {
   const ambition = hash01('amb', p.id);
   if (p.unhappy) { willing = false; reason = 'unhappy'; }
   else if (o >= 80 && c.prestige < 82 && rank < 4 && hash01('leave', p.id, G.season) < 0.22 + 0.35 * (ambition - 0.5) + (lg.reputation < 70 ? 0.12 : 0)) { willing = false; reason = 'wants_bigger_club'; }
-  return { wage, years, releaseClause, willing, reason, role, currentWage: p.contract.wage, currentUntil: p.contract.until, market };
+  const agentFee = o >= 74 ? Math.round(wage * 6 / 1e4) * 1e4 : 0;
+  return { wage, years, signingFee: 0, loyaltyBonus: 0, appearanceFee: 0, goalBonus: 0, cleanSheetBonus: 0, releaseClause, agentFee, role: deservedRole(G, p, c.id),
+    willing, reason, roleOld: role, currentWage: p.contract.wage, currentUntil: p.contract.until, market, ranges: termRanges(wage, val) };
 }
 
-/** Offer a new contract to a player; negotiation of up to 3 rounds. Returns {accepted, counter?, reason}. */
-export function offerRenewal(G, playerId, { wage, years, releaseClause = null } = {}) {
+/** Offer a new contract (Terms: wage, years, releaseClause, bonuses, role); up to 3 rounds. Returns {accepted, counter?: Terms, reason}. */
+export function offerRenewal(G, playerId, offer = {}) {
   const p = G.players[playerId]; if (!p || p.clubId == null) return { accepted: false, reason: 'no_player' };
   const demand = renewalDemand(G, playerId);
   const neg = (G.market.neg ||= {}); const n = (neg[playerId] ||= { round: 0, lockedUntil: null, counter: null });
   if (n.lockedUntil && n.lockedUntil > G.date) return { accepted: false, reason: 'talks_suspended', until: n.lockedUntil };
+  const terms = fullTerms(offer, { ...demand, releaseClause: null, signingFee: 0, agentFee: 0 });
+  let { wage, years, releaseClause } = terms;
   if (!demand.willing) {
-    if (wage >= demand.wage * 1.8) { /* money talks, but only a ridiculous offer */ }
+    if (packageWeekly(terms, p.pos) >= demand.wage * 1.8) { /* money talks, but only a ridiculous offer */ }
     else { n.lockedUntil = addDays(G.date, 60); p.unhappy = true; return { accepted: false, reason: demand.reason || 'wants_to_leave' }; }
   }
-  years = clamp(Math.round(years || demand.years), 1, 5);
-  const target = n.counter ? Math.min(n.counter.wage, demand.wage) : demand.wage;
-  let ratio = wage / target;
+  const target = n.counterWeekly ? Math.min(n.counterWeekly, demand.wage) : demand.wage;
+  let ratio = packageWeekly(terms, p.pos) / target;
+  ratio *= roleFactor(terms.role, demand.role);
+  if (demand.agentFee > 0 && offer.agentFee !== undefined) ratio *= 1 - 0.05 * Math.max(0, demand.agentFee - terms.agentFee) / demand.agentFee;
   const a = ageOf(p, G.date);
   if (years < demand.years - 1 && a < 30) ratio *= 1 - 0.03 * (demand.years - 1 - years);
   if (years > demand.years + 1 && a >= 31) ratio *= 0.97;
   if (demand.releaseClause && !releaseClause) ratio *= 0.98;
   if (releaseClause && releaseClause < (p.value || 0) * 1.3) ratio *= 0.95;
   if (ratio >= 1.0 || (ratio >= 0.96 && n.round >= 2)) {
+    const uc = G.clubs[p.clubId];
     const until = untilFor(G.date, years);
-    p.contract = { wage: nearest50(wage), until, releaseClause: releaseClause || null, signed: G.date };
+    p.contract = { wage: nearest50(wage), until, releaseClause: releaseClause || null, signed: G.date, appearanceFee: terms.appearanceFee || 0, goalBonus: terms.goalBonus || 0, cleanSheetBonus: terms.cleanSheetBonus || 0, loyaltyBonus: terms.loyaltyBonus || 0, role: terms.role };
+    if (!p.contract.appearanceFee) delete p.contract.appearanceFee; if (!p.contract.goalBonus) delete p.contract.goalBonus; if (!p.contract.cleanSheetBonus) delete p.contract.cleanSheetBonus; if (!p.contract.loyaltyBonus) delete p.contract.loyaltyBonus;
+    if (uc && (terms.signingFee || terms.agentFee)) F.payOut(G, uc.id, 'fees', (terms.signingFee || 0) + (terms.agentFee || 0));
     p.unhappy = false; delete neg[playerId];
-    pushMsg(G, { type: 'contract', title: `${p.name} signs new contract`, body: `${p.name} has agreed a new deal until ${until.slice(0, 4)} at €${p.contract.wage.toLocaleString('en')} per week.` });
+    if (!offer.silent) pushMsg(G, { type: 'contract', title: `${p.name} signs new contract`, body: `${p.name} has agreed a new deal until ${until.slice(0, 4)} at €${p.contract.wage.toLocaleString('en')} per week.` });
     return { accepted: true, reason: 'accepted', contract: p.contract };
   }
   n.round++;
   if (ratio < 0.65) { n.lockedUntil = addDays(G.date, 14); return { accepted: false, reason: 'insulted' }; }
-  if (n.round > 3) { n.lockedUntil = addDays(G.date, 30); n.round = 0; n.counter = null; return { accepted: false, reason: 'talks_broken' }; }
+  if (n.round > 3) { n.lockedUntil = addDays(G.date, 30); n.round = 0; n.counter = null; n.counterWeekly = null; return { accepted: false, reason: 'talks_broken' }; }
   const cw = nearest50(demand.wage * (ratio >= 0.85 ? 1 - 0.02 * (n.round - 1) : 1.04));
-  n.counter = { wage: cw, years: demand.years, releaseClause: demand.releaseClause };
+  const bonusEq = packageWeekly({ ...terms, wage: 0 }, p.pos);
+  n.counterWeekly = cw;
+  n.counter = { ...terms, wage: Math.max(nearest50(Math.max(0, cw - bonusEq)), terms.wage), years: demand.years, releaseClause: demand.releaseClause, role: ROLES.indexOf(terms.role) >= ROLES.indexOf(demand.role) ? terms.role : demand.role };
   return { accepted: false, reason: ratio >= 0.85 ? 'counter' : 'too_low', counter: n.counter, round: n.round };
 }
 
@@ -150,12 +216,40 @@ function aiKeeps(G, p, c) {
   return a <= 21 && p.pot >= top - 12;
 }
 
+/** Delegated renewals: staff renew worthwhile players with under 12 months left within the wage budget; one inbox summary. */
+function autoRenewals(G, uc) {
+  const judged = (G.market.autoRenew ||= {});
+  const done = [], skipped = [], failed = [];
+  for (const id of [...uc.playerIds]) {
+    const p = G.players[id]; if (!p || !p.contract || p.loan || p.contract.pre) continue;
+    const d = diffDays(G.date, p.contract.until);
+    if (d > 365 || d < 0 || judged[id] === p.contract.until) continue;
+    judged[id] = p.contract.until;
+    const a = ageOf(p, G.date), o = ovr(p), role = deservedRole(G, p, uc.id);
+    const worth = role === 'key' || role === 'first' || (role === 'rotation' && a <= 30) || (a <= 22 && p.pot >= o + 6);
+    if (!worth || (a >= 34 && role !== 'key')) { skipped.push(`${p.name} (${p.contract.until.slice(0, 4)})`); continue; }
+    const dem = renewalDemand(G, id);
+    if (!dem.willing) { failed.push(`${p.name}: refuses to negotiate`); continue; }
+    if (wageBill(G, uc) - p.contract.wage + dem.wage > uc.wageBudget * 1.0) { failed.push(`${p.name}: demands too much for the wage budget`); continue; }
+    const r = offerRenewal(G, id, { ...dem, silent: true });
+    if (r.accepted) done.push(`${p.name}: ${p.contract.until.slice(0, 4)}, €${p.contract.wage.toLocaleString('en')}/wk`);
+    else failed.push(`${p.name}: no agreement (${r.reason})`);
+  }
+  if (done.length || skipped.length || failed.length) {
+    const L = (t, a) => (a.length ? `${t}: ${a.join('; ')}. ` : '');
+    pushMsg(G, { type: 'contract', title: 'Staff contract report', body: `${L('Renewed', done)}${L('Not renewed (not needed)', skipped)}${L('Could not agree', failed)}`.trim() });
+  }
+}
+
 const REMIND = [[365, 'in 12 months'], [180, 'in 6 months'], [60, 'in two months'], [20, 'in under three weeks']];
 
 /** Daily contract work: reminders for the user's club (daily), AI renewals and pre-contracts (weekly scan). */
 export function daily(G) {
   // user reminders
   const uc = G.userClubId != null ? G.clubs[G.userClubId] : null;
+  if (G.date.slice(5) === '07-01') F.payLoyalty(G);
+  const staff = !!G.delegation?.renewals;
+  if (uc && staff && dow(G.date) === 1) autoRenewals(G, uc);
   if (uc) {
     const rem = (G.market.remind ||= {});
     for (const id of uc.playerIds) {
@@ -169,16 +263,16 @@ export function daily(G) {
       if (roleAt(G, p).role === 'fringe' && tier < 2) { rem[id] = { key, tier }; continue; }
       rem[id] = { key, tier };
       const pre = p.contract.pre ? ` He has already agreed to join ${G.clubs[p.contract.pre.clubId]?.name} on a free transfer.` : '';
-      pushMsg(G, { type: 'contract', title: `${p.name}: contract expires ${REMIND[tier][1]}`, body: `${p.name}'s contract runs out on ${p.contract.until}. Open talks to renew or he will leave for free.${pre}`, urgent: tier === 3 && !p.contract.pre && roleAt(G, p).role === 'key', action: { kind: 'renewal', ref: id } });
+      pushMsg(G, { type: 'contract', title: `${p.name}: contract expires ${REMIND[tier][1]}`, body: `${p.name}'s contract runs out on ${p.contract.until}. Open talks to renew or he will leave for free.${pre}`, urgent: !staff && tier === 3 && !p.contract.pre && roleAt(G, p).role === 'key', action: { kind: 'renewal', ref: id } });
     }
   }
   // weekly AI scan
   if (dow(G.date) !== 3) return true;
-  const md = G.date.slice(5);
+  const md = G.date.slice(5), horizon = addDays(G.date, 365);
   for (const c of Object.values(G.clubs)) {
     if (c.id === G.userClubId) continue;
     for (const id of c.playerIds) {
-      const p = G.players[id]; if (!p || !p.contract || p.loan) continue;
+      const p = G.players[id]; if (!p || !p.contract || p.loan || p.contract.until > horizon) continue;
       const d = diffDays(G.date, p.contract.until);
       if (d > 365 || d < 0) continue;
       const ct = p.contract;
@@ -202,11 +296,11 @@ export function daily(G) {
 }
 
 function preContractScan(G) {
-  const clubs = Object.values(G.clubs);
+  const clubs = Object.values(G.clubs), horizon = addDays(G.date, 183);
   for (const c of clubs) {
     if (c.id === G.userClubId) { /* user's own players can be poached too */ }
     for (const id of c.playerIds) {
-      const p = G.players[id]; if (!p || !p.contract || p.loan || p.contract.pre) continue;
+      const p = G.players[id]; if (!p || !p.contract || p.loan || p.contract.pre || p.contract.until > horizon) continue;
       const d = diffDays(G.date, p.contract.until);
       if (d > 183 || d < 20) continue;
       if (c.id !== G.userClubId && !p.contract.nr) continue;
