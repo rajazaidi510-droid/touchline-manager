@@ -27,16 +27,31 @@ export function updateChrome() {
   sub.textContent = G ? fmt(G.date) : '';
   if (btn) {
     const mf = G && userFixtureToday();
-    btn.textContent = running ? 'Stop' : mf ? 'Match day' : 'Continue';
-    btn.className = 'btn ' + (mf ? 'blue' : 'pri');
+    const urg = G && firstUrgent();
+    btn.textContent = running ? 'Stop' : urg ? 'Open message' : mf ? 'Match day' : 'Continue ▸';
+    btn.className = running ? 'stop' : (mf || urg) ? 'blue' : '';
   }
   const tabs = document.getElementById('tabs');
   if (tabs && G) {
-    const unread = G.inbox.some(m => !m.read && m.urgent);
-    const offers = c ? (G.market.offers || []).some(o => o && o.status === 'pending' && S.G.players[o.playerId]?.clubId === c.id && o.toClubId !== c.id) : false;
-    tabs.querySelector('[data-tab=home] .dot')?.toggleAttribute('hidden', !unread);
-    tabs.querySelector('[data-tab=transfers] .dot')?.toggleAttribute('hidden', !offers);
+    const unread = G.inbox.filter(m => !m.read).length;
+    const offers = c ? (G.market.offers || []).filter(o => o && (o.status === 'pending_user' || o.status === 'club_counter' || o.status === 'player_counter' || o.status === 'club_accepted') && o.direction !== 'in' || (o && o.direction === 'in' && o.status === 'pending_user')).length : 0;
+    const d1 = tabs.querySelector('[data-tab=inbox] .dot'); if (d1) { d1.textContent = unread; d1.toggleAttribute('hidden', !unread); }
+    const d2 = tabs.querySelector('[data-tab=transfers] .dot'); if (d2) { d2.textContent = offers; d2.toggleAttribute('hidden', !offers); }
   }
+}
+
+/** First unread urgent message (FM-style: the game stops here and opens it). */
+export function firstUrgent() {
+  const G = S.G; if (!G) return null;
+  const pid = G.pendingOpen;
+  if (pid != null) { const m = G.inbox.find(x => x.id === pid && !x.read); if (m) return m; }
+  return G.inbox.find(m => !m.read && m.urgent) || null;
+}
+/** Open the urgent message automatically (called after any stop). */
+export function openUrgent() {
+  const m = firstUrgent(); if (!m) return false;
+  if (S.G.pendingOpen != null) S.G.pendingOpen = null;
+  go('/msg/' + m.id); return true;
 }
 
 function setProgress(on, text) {
@@ -49,6 +64,7 @@ function setProgress(on, text) {
 export async function continueGame() {
   const G = S.G; if (!G) return;
   if (running) { running = false; return; }
+  if (openUrgent()) return;
   const mf = userFixtureToday();
   if (mf) return go('/matchday/' + mf.id);
   running = true; updateChrome();
@@ -74,7 +90,7 @@ export async function continueGame() {
   if (res && res.reason === 'match') { go('/matchday/' + res.fixtureId); return; }
   if (!res && days === 0) return;
   if (res && res.reason === 'sacked' || evs.some(e => e.type === 'sacked')) { toast('You have been sacked', 3500); go('/jobs'); return; }
-  if (res && res.reason === 'inbox') { toast('Urgent message in your inbox', 2500); go('/home'); return; }
+  if (res && (res.reason === 'inbox' || firstUrgent())) { if (openUrgent()) return; go('/home'); return; }
   if (res) { toast(evs.find(e => e.text)?.text || 'Paused: ' + res.reason, 2500); go('/home'); return; }
   toast(`Advanced to ${fmt(G.date)}`); rerender();
 }

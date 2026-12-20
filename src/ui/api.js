@@ -16,6 +16,10 @@ import * as board from '../world/board.js';
 import { R } from '../core/rng.js';
 import { S } from './ctx.js';
 
+// training.js is new in round 2: load it softly so the UI still boots if it is absent.
+export let training = null;
+try { training = await import('../world/training.js'); } catch (e) { training = null; }
+
 export { ratings, tactics, roles, aiTactics, game, state, transfers, contracts, retraining, managers, finance, competitions, valuation, board };
 
 /** Call fn guardedly; returns fallback on stub/throw. */

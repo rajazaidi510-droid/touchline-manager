@@ -66,6 +66,10 @@ export const frame = () => new Promise(r => requestAnimationFrame(() => r()));
 export const ratingClass = v => (v >= 85 ? 'e' : v >= 75 ? 'h' : v >= 65 ? 'g' : v >= 55 ? 'm' : v > 0 ? 'l' : 'z');
 export const rt = (v, big) => h('span', { class: 'rt ' + ratingClass(v) + (big ? ' big' : '') }, v == null ? '-' : Math.round(v));
 export const matchRt = v => h('span', { class: 'rt ' + (v >= 8 ? 'e' : v >= 7 ? 'h' : v >= 6.3 ? 'g' : v >= 5.6 ? 'm' : 'l') }, v == null ? '-' : Number(v).toFixed(1));
+const GRP = { GK: 'GK', CB: 'DEF', LB: 'DEF', RB: 'DEF', LWB: 'DEF', RWB: 'DEF', LCB: 'DEF', RCB: 'DEF', CDM: 'MID', DM: 'MID', LDM: 'MID', RDM: 'MID', CM: 'MID', LCM: 'MID', RCM: 'MID', LM: 'MID', RM: 'MID', CAM: 'MID', AM: 'MID', LAM: 'MID', RAM: 'MID', LW: 'ATT', RW: 'ATT', ST: 'ATT', LST: 'ATT', RST: 'ATT' };
+export const posGroup = p => GRP[p] || 'na';
+/** Small coloured position badge (GK amber, DEF blue, MID green, ATT red). */
+export const posBadge = p => h('span', { class: 'pos ' + posGroup(p) }, p || '-');
 export const pill = (t, c = '') => h('span', { class: 'pill ' + c }, t);
 export const card = (title, ...kids) => h('div', { class: 'card' }, title ? h('h3', null, title) : null, ...kids);
 export const bar = (v, max = 100, cls = '') => h('div', { class: 'bar ' + cls }, h('i', { style: { width: Math.max(0, Math.min(100, (v / max) * 100)) + '%' } }));
@@ -103,6 +107,17 @@ export function slider({ label, min, max, step = 1, value, fmt = x => x, onChang
   inp.addEventListener('input', () => { val.textContent = fmt(+inp.value); });
   inp.addEventListener('change', () => onChange(+inp.value));
   return h('div', { class: 'opt' }, h('div', { class: 'lb' }, h('span', null, label), val), inp);
+}
+/** Money-style range slider with live numeric display. Returns {el,get,set}. opts: label,min,max,step,value,fmt,onInput,demand(optional number shown as tappable hint),hint */
+export function rslider(o) {
+  let v = o.value;
+  const val = h('b', null, (o.fmt || (x => x))(v));
+  const inp = h('input', { type: 'range', min: o.min, max: o.max, step: o.step || 1, value: v });
+  const upd = x => { v = x; val.textContent = (o.fmt || (y => y))(x); };
+  inp.addEventListener('input', () => { upd(+inp.value); o.onInput && o.onInput(v); });
+  const dem = o.demand != null ? h('span', { class: 'dem', onclick: () => { inp.value = o.demand; upd(+inp.value); o.onInput && o.onInput(v); } }, 'wants ' + (o.fmt || (x => x))(o.demand)) : null;
+  const el = h('div', { class: 'slid' }, h('div', { class: 'lbl' }, h('span', null, o.label, o.sub ? h('small', null, o.sub) : null, dem), val), inp);
+  return { el, input: inp, get: () => v, set: x => { inp.value = x; upd(+inp.value); }, setMax: m => { inp.max = m; } };
 }
 export function opt(label, node) { return h('div', { class: 'opt' }, h('div', { class: 'lb' }, h('span', null, label)), node); }
 

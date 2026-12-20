@@ -59,7 +59,7 @@ export function playFixture(G, f, userTactic = null) {
   }
   const tac = side => {
     const cid = f[side];
-    if (cid === G.userClubId && userTactic) return userTactic;
+    if (cid === G.userClubId && userTactic && !G.delegation?.matches) return userTactic;
     return aiTactics.chooseMatchTactic(G, cid, f) || G.clubs[cid].tactic;
   };
   const rep = match.simulate(G, f, tac('home'), tac('away'), { userClubId: G.userClubId });
@@ -76,7 +76,9 @@ export function playFixture(G, f, userTactic = null) {
 /** Play the user's match with their tactic. */
 export function playUserMatch(G, fixtureId, userTactic) {
   const f = G.fixtures[fixtureId];
-  const t = userTactic || G.clubs[G.userClubId].tactic;
+  if (!f || f.result) return null;
+  // matches delegated to the assistant: the AI picks lineup and tactic like for any other club
+  const t = G.delegation?.matches ? null : (userTactic || prepareUserTactic(G));
   R.setState(G.rngState);
   const rep = playFixture(G, f, t);
   G.rngState = R.getState();
@@ -123,8 +125,9 @@ export function advanceDay(G) {
     if (G.clubs[G.userClubId].managerId !== 'm0') { events.push({ type: 'sacked', stop: true }); G.userClubId = null; }
   }
   G.rngState = R.getState();
-  const urgent = G.inbox.some(m => !m.read && m.urgent);
-  const stop = events.some(e => e.stop) || urgent;
+  const urgentMsg = G.inbox.find(m => !m.read && m.urgent);
+  const stop = events.some(e => e.stop) || !!urgentMsg;
+  G.pendingOpen = urgentMsg ? urgentMsg.id : null;
   return { events, stop, reason: stop ? (events.find(e => e.stop)?.type || 'inbox') : null };
 }
 
@@ -147,3 +150,71 @@ export function prepareUserTactic(G) {
   if (errs && errs.length) tactics.autoPickLineup(G, c.id, c.tactic, { date: G.date, fillOnly: true });
   return c.tactic;
 }
+
+/** Default-fill fields added in later versions so old saves keep working. */
+export function migrate(G) {
+  if (!G.delegation) G.delegation = { transfers: false, renewals: false, training: false, matches: false };
+  if (G.pendingOpen === undefined) G.pendingOpen = null;
+  if (G.market && !G.market.payables) G.market.payables = [];
+  return G;
+}
+
+/**
+ * Skip forward to a date. Matches on the way are played automatically (assistant picks the team),
+ * the game does NOT stop for urgent messages unless opts.stopOnUrgent. Used by "holiday" and "skip to date".
+ * Returns { days, stopped, reason, summary:{results, transfersIn, transfersOut, injuries, messages} }.
+ */
+function* runUntilGen(G, untilDate, { onProgress, shouldStop, stopOnUrgent = false, holiday = false } = {}) {
+  migrate(G);
+  const uc = G.userClubId;
+  const summary = { from: G.date, results: [], transfersIn: [], transfersOut: [], injuries: [], messages: 0 };
+  const squadBefore = uc ? new Set(G.clubs[uc].playerIds || []) : new Set();
+  const inboxBefore = G.inbox.length ? G.inbox[G.inbox.length - 1].id : -1;
+  const prevMatches = G.delegation.matches;
+  let days = 0, stopped = false, reason = 'reached';
+  try {
+    if (holiday) G.delegation.matches = true;
+    while (G.date < untilDate) {
+      if (shouldStop && shouldStop()) { stopped = true; reason = 'user'; break; }
+      const uf = userFixtureToday(G);
+      if (uf) {
+        if (!holiday && !G.delegation.matches) { stopped = true; reason = 'match'; break; }
+        const rep = playUserMatch(G, uf.id, null);
+        if (rep) summary.results.push({ fixtureId: uf.id, date: uf.date, home: uf.home, away: uf.away, hg: rep.hg, ag: rep.ag });
+        continue;
+      }
+      const r = advanceDay(G); days++;
+      if (r.events.some(e => e.type === 'sacked')) { stopped = true; reason = 'sacked'; break; }
+      if (holiday) for (const m of G.inbox) if (m.id > inboxBefore && m.urgent && !m.read && !m.actions?.length) m.read = true;
+      if (stopOnUrgent && G.pendingOpen != null) { stopped = true; reason = 'inbox'; break; }
+      if (onProgress && days % 3 === 0) onProgress({ date: G.date, days });
+      yield days;
+    }
+  } finally { G.delegation.matches = prevMatches; }
+  if (uc && G.clubs[uc]) {
+    const after = new Set(G.clubs[uc].playerIds || []);
+    for (const id of after) if (!squadBefore.has(id)) summary.transfersIn.push(id);
+    for (const id of squadBefore) if (!after.has(id)) summary.transfersOut.push(id);
+    for (const id of after) { const p = G.players[id]; if (p?.injury && p.injury.until > G.date) summary.injuries.push(id); }
+  }
+  summary.messages = G.inbox.filter(m => m.id > inboxBefore).length;
+  const urgent = G.inbox.find(m => !m.read && m.urgent);
+  G.pendingOpen = urgent ? urgent.id : null;
+  return { days, stopped, reason, summary };
+}
+
+function runUntil(G, untilDate, opts) { const it = runUntilGen(G, untilDate, opts); let r; while (!(r = it.next()).done); return r.value; }
+/** Async version that yields to the browser every ~30 ms so the UI can repaint and the Stop button works. */
+async function runUntilAsync(G, untilDate, opts) {
+  const it = runUntilGen(G, untilDate, opts); let r, t = Date.now();
+  while (!(r = it.next()).done) if (Date.now() - t > 30) { await new Promise(res => setTimeout(res, 0)); t = Date.now(); }
+  return r.value;
+}
+export const holidayAsync = (G, untilDate, opts = {}) => runUntilAsync(G, untilDate, { ...opts, holiday: true });
+export const skipToAsync = (G, untilDate, opts = {}) => runUntilAsync(G, untilDate, { stopOnUrgent: true, ...opts });
+
+/** Holiday: assistant runs the club (matches included) until the date; urgent messages are handled or left unread. */
+export const holiday = (G, untilDate, opts = {}) => runUntil(G, untilDate, { ...opts, holiday: true });
+
+/** Skip to a date, stopping at the user's matches (unless matches are delegated) and at urgent messages. */
+export const skipTo = (G, untilDate, opts = {}) => runUntil(G, untilDate, { stopOnUrgent: true, ...opts });

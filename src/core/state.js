@@ -100,6 +100,8 @@ export function newGame(data, { userClubId = null, managerName = 'You', seed = D
     const k = G.leagues[c.leagueId].kind;
     if (k !== 'pool' || true) c.tactic = tactics.defaultTactic(G, c.id) || null;
   }
+  G.delegation = { transfers: false, renewals: false, training: false, matches: false };
+  G.pendingOpen = null;
   valuation.weekly(G);
   board.setExpectations(G);
   calendar.buildSeason(G);
@@ -163,7 +165,10 @@ export async function loadGame(slot = 'auto') {
     if (!fs.existsSync(`saves/${slot}.json.gz`)) return null; rec = JSON.parse(zlib.gunzipSync(fs.readFileSync(`saves/${slot}.json.gz`)).toString());
   }
   if (!rec) return null;
-  const G = JSON.parse(rec.json); R.setState(G.rngState); return G;
+  const G = JSON.parse(rec.json); R.setState(G.rngState);
+  if (!G.delegation) G.delegation = { transfers: false, renewals: false, training: false, matches: false };
+  if (G.pendingOpen === undefined) G.pendingOpen = null;
+  return G;
 }
 /** List save metadata. */
 export async function listSaves() {

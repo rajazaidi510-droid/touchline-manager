@@ -27,13 +27,13 @@ for (const f of [
   F('4-4-2', [...BACK4, ['LM', 14, 52], ['LCM', 38, 46], ['RCM', 62, 46], ['RM', 86, 52], ['LST', 40, 82], ['RST', 60, 82]]),
   F('4-4-2 Diamond', [...BACK4, ['DM', 50, 38], ['LCM', 30, 52], ['RCM', 70, 52], ['AM', 50, 66], ['LST', 40, 84], ['RST', 60, 84]]),
   F('4-1-4-1', [...BACK4, ['DM', 50, 36], ['LM', 14, 56], ['LCM', 38, 52], ['RCM', 62, 52], ['RM', 86, 56], ['ST', 50, 85]]),
-  F('4-3-1-2', [...BACK4, ['LCM', 28, 48], ['CM', 50, 42], ['RCM', 72, 48], ['AM', 50, 66], ['LST', 40, 84], ['RST', 60, 84]]),
-  F('4-2-2-2', [...BACK4, ['LDM', 38, 38], ['RDM', 62, 38], ['LAM', 22, 64], ['RAM', 78, 64], ['LST', 40, 84], ['RST', 60, 84]]),
+  F('4-3-1-2', [...BACK4, ['LCM', 28, 48], ['CM', 50, 46], ['RCM', 72, 48], ['AM', 50, 66], ['LST', 40, 84], ['RST', 60, 84]]),
+  F('4-2-2-2', [...BACK4, ['LDM', 38, 38], ['RDM', 62, 38], ['LAM', 27, 64], ['RAM', 73, 64], ['LST', 40, 84], ['RST', 60, 84]]),
   F('4-5-1', [...BACK4, ['LM', 14, 54], ['LCM', 33, 46], ['CM', 50, 52], ['RCM', 67, 46], ['RM', 86, 54], ['ST', 50, 85]]),
   F('4-4-1-1', [...BACK4, ['LM', 14, 52], ['LCM', 38, 46], ['RCM', 62, 46], ['RM', 86, 52], ['AM', 50, 68], ['ST', 50, 86]]),
-  F('3-5-2', [...BACK3, ['LWB', 9, 52], ['DM', 50, 38], ['LCM', 33, 52], ['RCM', 67, 52], ['RWB', 91, 52], ['LST', 40, 84], ['RST', 60, 84]]),
-  F('3-4-3', [...BACK3, ['LWB', 9, 50], ['LCM', 38, 46], ['RCM', 62, 46], ['RWB', 91, 50], ['LW', 18, 78], ['ST', 50, 86], ['RW', 82, 78]]),
-  F('3-4-2-1', [...BACK3, ['LWB', 9, 50], ['LCM', 38, 44], ['RCM', 62, 44], ['RWB', 91, 50], ['LAM', 30, 68], ['RAM', 70, 68], ['ST', 50, 87]]),
+  F('3-5-2', [...BACK3, ['LWB', 9, 46], ['DM', 50, 38], ['LCM', 33, 52], ['RCM', 67, 52], ['RWB', 91, 46], ['LST', 40, 84], ['RST', 60, 84]]),
+  F('3-4-3', [...BACK3, ['LWB', 9, 46], ['LCM', 38, 46], ['RCM', 62, 46], ['RWB', 91, 46], ['LW', 18, 78], ['ST', 50, 86], ['RW', 82, 78]]),
+  F('3-4-2-1', [...BACK3, ['LWB', 9, 46], ['LCM', 38, 46], ['RCM', 62, 46], ['RWB', 91, 46], ['LAM', 30, 68], ['RAM', 70, 68], ['ST', 50, 87]]),
   F('5-3-2', [...BACK5, ['LCM', 30, 52], ['CM', 50, 46], ['RCM', 70, 52], ['LST', 40, 82], ['RST', 60, 82]]),
   F('5-4-1', [...BACK5, ['LM', 18, 54], ['LCM', 38, 48], ['RCM', 62, 48], ['RM', 82, 54], ['ST', 50, 85]]),
 ]) FORMATIONS[f.id] = f;
@@ -44,6 +44,68 @@ const KIND = { GK: 'gk', LCB: 'cb', CB: 'cb', RCB: 'cb', LB: 'fb', RB: 'fb', LWB
   LM: 'wm', RM: 'wm', LAM: 'am', AM: 'am', RAM: 'am', LW: 'wf', RW: 'wf', LST: 'st', RST: 'st', ST: 'st' };
 /** Slot kind: gk, cb, fb, wb, dm, cm, wm, am, wf, st. */
 export const slotKind = s => KIND[s] || 'cm';
+
+// ---------------------------------------------------------------- free / custom placement
+/**
+ * Slot code for a pitch coordinate: x 0 (left) .. 100 (right), y 0 (own goal) .. 100 (opponent goal).
+ * y<10 GK; wide (x<24 or x>76): <31 LB/RB, <48 LWB/RWB, <62 LM/RM, else LW/RW; central: <31 LCB/CB/RCB, <43 LDM/DM/RDM, <58 LCM/CM/RCM, <74 LAM/AM/RAM, else LST/ST/RST.
+ */
+export function slotFromXY(x, y) {
+  x = clamp(+x || 0, 0, 100); y = clamp(+y || 0, 0, 100);
+  if (y < 10) return 'GK';
+  const left = x < 50;
+  if (x < 24 || x > 76) {
+    if (y < 31) return left ? 'LB' : 'RB';
+    if (y < 48) return left ? 'LWB' : 'RWB';
+    if (y < 62) return left ? 'LM' : 'RM';
+    return left ? 'LW' : 'RW';
+  }
+  if (y < 31) return x < 42 ? 'LCB' : x > 58 ? 'RCB' : 'CB';
+  if (y < 43) return x < 42 ? 'LDM' : x > 58 ? 'RDM' : 'DM';
+  if (y < 58) return x < 40 ? 'LCM' : x > 60 ? 'RCM' : 'CM';
+  if (y < 74) return x < 35 ? 'LAM' : x > 65 ? 'RAM' : 'AM';
+  return x < 44 ? 'LST' : x > 56 ? 'RST' : 'ST';
+}
+/** Default pitch coordinate of each slot code (used when a slot has no x/y and no formation entry). */
+export const DEFAULT_XY = { GK: [50, 5], LB: [14, 26], LCB: [37, 20], CB: [50, 19], RCB: [63, 20], RB: [86, 26], LWB: [9, 40], RWB: [91, 40], LDM: [38, 38], DM: [50, 38], RDM: [62, 38],
+  LCM: [32, 50], CM: [50, 48], RCM: [68, 50], LM: [14, 54], RM: [86, 54], LAM: [28, 66], AM: [50, 66], RAM: [72, 66], LW: [14, 78], RW: [86, 78], LST: [40, 84], ST: [50, 86], RST: [60, 84] };
+/** Effective [x,y] of slot i of a tactic: its own x,y, else the FORMATIONS entry (same index/code), else the per-code default. */
+export function slotXY(tactic, i) {
+  const s = tactic.slots?.[i]; if (!s) return [50, 50];
+  if (Number.isFinite(s.x) && Number.isFinite(s.y)) return [clamp(s.x, 0, 100), clamp(s.y, 0, 100)];
+  const fs = FORMATIONS[tactic.formation]?.slots?.[i];
+  if (fs && fs.pos === s.pos) return [fs.x, fs.y];
+  return DEFAULT_XY[s.pos] || [50, 50];
+}
+/** Copy the current formation into a free 'Custom' formation (every slot gets explicit x,y). Mutates and returns the tactic. */
+export function customFromFormation(tactic) {
+  if (!tactic) return tactic;
+  tactic.slots.forEach((s, i) => { const [x, y] = slotXY(tactic, i); s.x = x; s.y = y; });
+  tactic.formation = 'Custom';
+  return tactic;
+}
+/** Move slot i to (x,y) in a custom tactic: re-derives the slot code (and a valid role if the old one no longer fits). Mutates and returns the tactic. */
+export function setSlotXY(tactic, i, x, y) {
+  if (tactic.formation !== 'Custom') customFromFormation(tactic);
+  const s = tactic.slots[i]; if (!s) return tactic;
+  s.x = clamp(x, 0, 100); s.y = clamp(y, 0, 100);
+  const pos = slotFromXY(s.x, s.y);
+  if (pos !== s.pos) {
+    s.pos = pos;
+    if (!roleAllowed(pos, s.role, s.duty)) { s.role = defaultRoleFor(slotToPos(pos)); const r = getRole(s.role); s.duty = r && r.duties.includes('Su') ? 'Su' : (r ? r.duties[0] : 'Su'); }
+  }
+  return tactic;
+}
+/** Shape label from the y-bands of the 10 outfield slots, e.g. "4-3-3", "2-3-5" or "3-0-4-3" (back-mid-attacking-forward bands collapse to defenders / midfielders / forwards). */
+export function shapeLabel(tactic) {
+  let d = 0, m = 0, f = 0;
+  for (let i = 0; i < tactic.slots.length; i++) { const s = tactic.slots[i]; if (s.pos === 'GK') continue; const y = slotXY(tactic, i)[1]; if (y < 31) d++; else if (y < 74) m++; else f++; }
+  return m ? `${d}-${m}-${f}` : `${d}-${f}`;
+}
+/** Index of the goalkeeper slot (-1 if none). */
+export const gkIndex = tactic => (tactic.slots || []).findIndex(s => s.pos === 'GK');
+/** Copy slot definitions (pos, role, duty and coordinates). */
+export const copySlots = slots => slots.map(s => (Number.isFinite(s.x) && Number.isFinite(s.y) ? { pos: s.pos, role: s.role, duty: s.duty, x: s.x, y: s.y } : { pos: s.pos, role: s.role, duty: s.duty }));
 
 // ---------------------------------------------------------------- styles & instructions
 /** Baseline tactical dimensions per manager style (ment 1..7, block 0..2, press 1..5, line -1..1, tempo -1..1, dir/counter/patience/cross/shoot 0..1, width -1..1, tackle -1..1). */
@@ -205,7 +267,7 @@ export function defaultTactic(G, clubId, formation = null, opts = {}) {
   const F0 = FORMATIONS[fid];
   const style = STYLE_BASE[mgr?.style] || STYLE_BASE.pragmatic;
   const { ip, oop } = instructionsFromDims(style);
-  const tactic = { formation: fid, slots: F0.slots.map(s => ({ pos: s.pos, role: s.role, duty: s.duty })), lineup: [], bench: [], ip, oop, takers: {} };
+  const tactic = { formation: fid, slots: copySlots(F0.slots), lineup: [], bench: [], ip, oop, takers: {} };
   if (!opts.noPick) autoPickLineup(G, clubId, tactic, { fast: true, assignRoles: true, date: G.date });
   return tactic;
 }
@@ -213,7 +275,7 @@ export function defaultTactic(G, clubId, formation = null, opts = {}) {
 /** Re-slot a tactic to a different formation keeping instructions (lineup is re-picked). */
 export function changeFormation(G, clubId, tactic, formation, opts = {}) {
   const F0 = FORMATIONS[formation]; if (!F0) return tactic;
-  tactic.formation = formation; tactic.slots = F0.slots.map(s => ({ pos: s.pos, role: s.role, duty: s.duty }));
+  tactic.formation = formation; tactic.slots = copySlots(F0.slots);
   tactic.lineup = []; tactic.bench = [];
   autoPickLineup(G, clubId, tactic, { fast: true, assignRoles: true, ...opts });
   return tactic;
@@ -383,7 +445,7 @@ export function teamStrength(G, clubId, formation = null) {
   const dn = dayNum(G.date);
   if (hit && dn - hit.dn < 7 && dn >= hit.dn && hit.n === club.playerIds.length) return hit.v;
   const F0 = FORMATIONS[fid] || FORMATIONS['4-3-3'];
-  const tmp = { formation: F0.id, slots: F0.slots.map(s => ({ pos: s.pos, role: s.role, duty: s.duty })), lineup: [], bench: [], ip: {}, oop: {}, takers: {} };
+  const tmp = { formation: F0.id, slots: copySlots(F0.slots), lineup: [], bench: [], ip: {}, oop: {}, takers: {} };
   autoPickLineup(G, clubId, tmp, { fast: true, date: G.date });
   let s = 0, n = 0;
   tmp.lineup.forEach((id, i) => { const p = G.players[id]; if (p) { s += dynPos(p, slotToPos(tmp.slots[i].pos)) * (i === 0 ? 0.9 : 1); n += i === 0 ? 0.9 : 1; } });

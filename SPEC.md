@@ -211,3 +211,51 @@ Stub files exist for every module in `src/engine/*` and `src/world/*` with the e
 - Inbox message shape: `{ id: G.nextIds.msg++, date, type, title, body, read:false, urgent?:bool, action?: { kind:'offer'|'renewal'|'job'|..., ref } }`. Set `urgent:true` only for things the user must decide on (bid for their player, job offer, contract demand, board warning). The loop stops on unread urgent messages.
 - `G.userClubId` can be `null` (unemployed). Every module must handle that.
 - The headless smoke test is `node tests/smoke.mjs <days>`; it must keep working. Run it often.
+
+# v2 changes (round 2) — contract between agents
+Owners this round: MARKET2 = src/world/{transfers,contracts,valuation,development,training(new),finance}.js; MATCH2 = src/engine/*; UI2 = index.html, css/, src/ui/*, sw.js, tools/gen_sw_list.mjs; LEAD = src/core/*.
+
+## Delegation (toggleable, never permanent)
+`G.delegation = { transfers:false, renewals:false, training:false, matches:false }` (LEAD initialises in newGame; old saves: treat missing as all false).
+- transfers: user can hand a target to the Director of Football: `transfers.delegateTransfer(G, playerId, {maxFee, maxWage})` → DoF runs both negotiation stages over the following days within limits and reports via inbox. Toggle on = also DoF answers incoming bids (accepts if ≥ 1.3× value and player not key, otherwise rejects/counters).
+- renewals: `contracts.daily` auto-renews user players whose contract has < 12 months left if staff judge them worth it (sensible wage within wage budget); inbox summary.
+- training: coaches auto-set individual training focus for every user player that has no manual focus.
+- matches: assistant manager picks lineup + tactic for the user club (LEAD wires this in game.js using ai_tactics.chooseMatchTactic). Also used during holiday.
+
+## Two-stage transfer negotiation (MARKET2, transfers.js)
+Stage 1 – club fee:
+`Bid = { fee, instalments:{ amount, months }, addOns:[{ type:'apps'|'goals'|'intlCaps'|'ucl'|'league', threshold, amount }], sellOn: pct(0..50), loan?:{ wageShare, fee } }`
+- `bidTerms(G, playerId)` → `{ value, asking, minAcceptable?: null (hidden), maxFee: number (slider max, ~3× asking), suggested: Bid }`.
+- `startTransferBid(G, playerId, bid)` → `{ ok, offerId, reason }`. Selling club answers next day: offer.status `club_accepted` | `club_counter` (offer.counterBid: Bid) | `rejected_club`. The club values: fee now 100%, instalments discounted (~90%), add-ons by probability, sell-on as a small plus; key player & long contract → higher bar.
+- `reviseBid(G, offerId, bid)` (after a counter) → same flow. `acceptCounter(G, offerId)`.
+Stage 2 – player contract (only after `club_accepted`):
+`Terms = { wage, years, signingFee, loyaltyBonus, appearanceFee, goalBonus, cleanSheetBonus, releaseClause|null, agentFee, role:'key'|'first'|'rotation'|'backup'|'prospect' }`
+- `contractDemand(G, playerId, clubId)` → `{ terms: Terms (what he wants), slider max/min per field }`.
+- `proposeContract(G, offerId, terms)` → `{ status:'completed'|'player_counter'|'rejected_player', counter?: Terms, reason }` (immediate). Player weighs total package (wage dominant, bonuses partially valued, playing-time role vs his level, club prestige). Max 3 rounds then walks away.
+- Incoming AI bids for user players use the same Bid shape (offer.bid). `respondToOffer(G, offerId, 'accept'|'reject'|'counter', counterBid)`.
+- Keep `makeOffer` working as a thin wrapper for old callers.
+- Money: instalments → `G.market.payables = [{ from, to, amount, due, ref }]` paid monthly by finance; add-ons stored in `player.clauses = [{ type, threshold, amount, payTo, paid:false, sinceDate }]` checked weekly; sell-on stored in `player.sellOn = [{ clubId, pct }]` paid on his next sale. Bonuses in `player.contract` (appearanceFee, goalBonus, cleanSheetBonus paid by finance after matches; loyaltyBonus yearly; signingFee + agentFee at signing).
+- Renewals use the same Terms (`renewalDemand` returns Terms; `offerRenewal(G, id, Terms)`).
+
+## Individual attribute training (MARKET2, new src/world/training.js)
+`player.training = { attrs:[attrKey…] (1..8), set:'date', by:'user'|'staff' } | null`, `player.trainProg = { [attr]: 0..1 }`.
+- `setTraining(G, playerId, attrs)`, `clearTraining`, `trainingInfo(G, playerId)` → `{ attrs, perAttrWeeksPerPoint, headroom, note }`.
+- `weekly(G)`: each focused attribute progresses; total weekly training capacity of the player is fixed (age, potential headroom = pot − ovr, club prestige/facilities, manager youth attr), split equally across focused attrs → more attrs = each takes longer. Approximate: young (≤21) high headroom with 1 attr ≈ +1 point every 2–3 weeks; with 4 attrs ≈ every 8–12 weeks each; age 30+ mostly maintenance (slow). Points beyond the potential become very slow. Non-focused attrs keep the normal development.monthly behaviour, but development's own growth should be reduced for focused players so total growth stays realistic (no free doubling).
+- Delegated training: staff choose 2–4 attrs: weakest key attributes for his role/position.
+
+## Custom formation (MATCH2)
+Tactic slots may now be free-placed: `slot = { pos, role, duty, x, y }` with x 0..100 (left→right), y 0..100 (own goal→opp goal). `tactic.formation` can be `'Custom'`.
+- `tactics.slotFromXY(x, y)` → slot code (GK zone, defensive line → LB/LCB/CB/RCB/RB or LWB/RWB when y a bit higher & wide, DM band → LDM/DM/RDM, CM band, wide mids LM/RM, AM band LAM/AM/RAM, wide forwards LW/RW, strikers LST/ST/RST). Exactly one GK required; every other arrangement must be legal and simulated sensibly (e.g. 2 at the back = weak defence, 5 strikers = huge attack but exposed). `rolesForSlot` works for every code.
+- Engine & ai must treat x/y when present (width, line structure), and fall back to FORMATIONS coordinates otherwise.
+- Calibration change: real-world upset level. Elite (e.g. Bayern/Man City/Real Madrid) vs bottom side: favourite wins ≈ 75–82% (home), not 95%+. League table spread must stay realistic (champions ~80–95 pts, bottom ~20–35), so increase per-match randomness (e.g. variance of team "day form", keeper heroics, finishing luck) rather than flatten quality.
+
+## LEAD (game.js)
+- `holiday(G, untilDate, { onProgress })` assistant handles matches (chooseMatchTactic), urgent inbox auto-resolved by delegated staff rules, stops early on sacking/job offer/end date. `skipTo(G, date)` same without changing delegation.
+- Urgent inbox: `G.pendingOpen` = id of the first unread urgent message after a stop; UI opens it automatically.
+
+### LEAD: implemented (core)
+- `game.holiday(G, until, {onProgress, shouldStop})` / `game.skipTo(G, until, {onProgress, shouldStop})` (sync) and `game.holidayAsync` / `game.skipToAsync` (same args, return Promise, yield to the browser every ~30 ms — UI should use these). Result `{days, stopped, reason:'reached'|'user'|'match'|'inbox'|'sacked', summary:{from, results:[{fixtureId,date,home,away,hg,ag}], transfersIn:[pid], transfersOut:[pid], injuries:[pid], messages}}`. Holiday plays user matches via the assistant; skipTo stops at user matches (unless delegation.matches) and urgent mail.
+- `G.delegation` initialised in newGame and on load. `game.migrate(G)` fills new fields for old saves.
+- `G.pendingOpen` set after every advanceDay/skip to the id of the first unread urgent message (or null).
+- `playUserMatch` ignores the passed tactic when `G.delegation.matches` is true (AI picks).
+- `training.weekly(G)` will be called on Mondays once src/world/training.js exists.
