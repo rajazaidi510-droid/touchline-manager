@@ -1,5 +1,5 @@
 // Match day (pre-match) and match report (with timed reveal).
-import { h, card, pill, crest, empty, toast, busy, tick, matchRt, bar, pageTitle } from './dom.js';
+import { h, card, pill, crest, empty, toast, busy, tick, matchRt, bar, pageTitle, posBadge } from './dom.js';
 import { S, go, club, clubName, userClub, compName, formOf, ovrOf, unavailable, rerender, compGroupOf } from './ctx.js';
 import { game, aiTactics, tactics, safe, preview, describe, MENT } from './api.js';
 import { posInLeague, ordinal, resultText } from './helpers.js';
@@ -7,6 +7,8 @@ import { formPills } from './home.js';
 import { autosave, updateChrome } from './actions.js';
 import { R } from '../core/rng.js';
 import { fmt } from '../core/date.js';
+import * as C from './compat.js';
+const takeover = new Set();
 
 const topAvg = (c, n = 11) => { const v = c.playerIds.map(id => S.G.players[id]).filter(p => p && !(p.injury && p.injury.until > S.G.date)).map(ovrOf).sort((a, b) => b - a).slice(0, n); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; };
 
@@ -45,14 +47,22 @@ export function matchDayScreen(fid) {
   (Array.isArray(errs) ? errs : []).forEach(e => warn.push(['err', typeof e === 'string' ? e : e.text || e.message || String(e)]));
   const names = [];
   if (t) (t.lineup || []).forEach((id, i) => { const p = G.players[id]; if (!p) return; names.push(p); const un = unavailable(p, nf); if (un) warn.push(['err', `${p.name}: ${un}`]); else if (p.fitness < 70) warn.push(['', `${p.name} is tired (${Math.round(p.fitness)}% fit)`]); else if (p.sharpness < 40) warn.push(['', `${p.name} lacks match sharpness (${Math.round(p.sharpness)}%)`]); });
+  const dl = C.delegation();
+  if (dl.matches && !takeover.has(f.id)) {
+    root.appendChild(h('div', { class: 'card', id: 'assistant-card' }, h('h3', null, 'Team selection', h('span', { class: 'pill b' }, 'Delegated')),
+      h('div', { class: 'sm' }, 'Your assistant will pick the team and tactic for this match.'),
+      h('div', { class: 'row', style: { marginTop: '6px' } }, h('button', { class: 'btn sm', id: 'btn-takeover', onclick: () => { takeover.add(f.id); rerender(); } }, 'Take over this match'), h('button', { class: 'btn sm', onclick: () => go('/staff') }, 'Staff settings'))));
+    root.appendChild(h('div', { class: 'actbar' }, h('button', { class: 'btn pri', id: 'btn-play', disabled: !today, onclick: () => playIt(f) }, today ? 'Play Match' : 'Not today')));
+    return root;
+  }
   root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Your lineup', h('span', { class: 'pill' }, t ? t.formation : '-')),
     t ? h('div', { class: 'sm' }, names.map(p => `${p.pos} ${p.name.split(' ').pop()}`).join(' · ')) : empty('No tactic set'),
     t ? h('div', { class: 'sm mu', style: { marginTop: '8px' } }, 'Style: ', describe(t)) : null,
     warn.length ? h('div', { style: { marginTop: '10px' } }, warn.map(([k, w]) => h('div', { class: 'warn ' + k }, w))) : h('div', { class: 'sm grn', style: { marginTop: '8px' } }, 'No fitness or availability concerns.')));
-  root.appendChild(h('div', { class: 'row' },
-    h('button', { class: 'btn grow', id: 'btn-edit-tactics', onclick: () => go('/tactics') }, 'Edit Tactics'),
-    warn.some(w => w[0] === 'err') ? h('button', { class: 'btn grow', onclick: () => { safe(tactics.autoPickLineup, [G, c.id, t, { date: G.date, fillOnly: true, compGroup: compGroupOf(f) }]); rerender(); } }, 'Fix lineup') : null,
-    h('button', { class: 'btn pri grow', id: 'btn-play', disabled: !today, onclick: () => playIt(f) }, today ? 'Play Match' : 'Not today')));
+  root.appendChild(h('div', { class: 'actbar' },
+    h('button', { class: 'btn', id: 'btn-edit-tactics', onclick: () => go('/tactics') }, 'Edit Tactics'),
+    warn.some(w => w[0] === 'err') ? h('button', { class: 'btn', onclick: () => { safe(tactics.autoPickLineup, [G, c.id, t, { date: G.date, fillOnly: true, compGroup: compGroupOf(f) }]); rerender(); } }, 'Fix lineup') : null,
+    h('button', { class: 'btn pri', id: 'btn-play', disabled: !today, onclick: () => playIt(f) }, today ? 'Play Match' : 'Not today')));
   return root;
 }
 
@@ -63,7 +73,9 @@ async function playIt(f) {
   try {
     R.setState(G.rngState);
     const t = safe(game.prepareUserTactic, [G], null) || c.tactic;
-    rep = game.playUserMatch(G, f.id, t);
+    const dl = C.delegation(), keep = dl.matches;
+    if (takeover.has(f.id)) dl.matches = false;
+    try { rep = game.playUserMatch(G, f.id, t); } finally { dl.matches = keep; }
     G.rngState = R.getState();
   } catch (e) { console.error(e); err = e; }
   b.done();
@@ -136,7 +148,7 @@ export function reportScreen(fid, live) {
     evs.forEach(e => { if (e.type === 'goal' || e.type === 'pen_goal') { if (e.player) goals[e.player] = (goals[e.player] || 0) + 1; if (e.assist) asst[e.assist] = (asst[e.assist] || 0) + 1; } });
     return h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, clubName(f[side]) + ' ratings')),
       h('div', { class: 'list' }, ids.map(id => { const p = G.players[id]; if (!p) return null; const r = rep.ratings?.[id]; const subOn = (l.subsUsed || []).find(s => s.on === id);
-        return h('div', { class: 'item', onclick: () => go('/player/' + id) }, h('span', { class: 'pill pos' }, p.pos),
+        return h('div', { class: 'item', onclick: () => go('/player/' + id) }, posBadge(p.pos),
           h('div', { class: 'grow' }, h('div', { class: 't ell' }, p.name, rep.motm === id ? h('span', { class: 'gld' }, ' ★ MOTM') : null), h('div', { class: 's' }, [goals[id] ? '⚽'.repeat(goals[id]) : '', asst[id] ? 'A' + asst[id] : '', subOn ? `on ${subOn.min}'` : ''].filter(Boolean).join(' '))), matchRt(r));
       })));
   };

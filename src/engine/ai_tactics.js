@@ -1,7 +1,7 @@
 // AI manager tactical decisions: adapt to the opponent, venue, competition and in-match game state.
 import { R } from '../core/rng.js';
 import { clamp, lerp } from '../core/util.js';
-import { FORMATIONS, STYLE_BASE, instructionsFromDims, autoPickLineup, teamStrength, bestFormationFor, compGroup, defaultTactic, slotKind } from './tactics.js';
+import { FORMATIONS, STYLE_BASE, instructionsFromDims, autoPickLineup, teamStrength, bestFormationFor, compGroup, defaultTactic, slotKind, copySlots } from './tactics.js';
 import { effectsFor, getRole } from './roles.js';
 
 const dget = (G, id) => G.clubs[id];
@@ -126,7 +126,7 @@ export function chooseMatchTactic(G, clubId, fixture, opts = {}) {
     const minor = compType === 'cup' && !/final|semi|sf/i.test(fixture.round || '') || compType === 'europe' && /^MD|group/i.test(fixture.round || '') && ctx.gap > 6;
     if (minor && ctx.gap > 2) { rotate = true; amt = clamp(0.6 + (ctx.gap - 2) / 8, 0.6, 1.6); }
   }
-  const tactic = { formation, slots: FORMATIONS[formation].slots.map(s => ({ pos: s.pos, role: s.role, duty: s.duty })), lineup: [], bench: [], ip, oop, takers: {} };
+  const tactic = { formation, slots: copySlots(FORMATIONS[formation].slots), lineup: [], bench: [], ip, oop, takers: {} };
   autoPickLineup(G, clubId, tactic, { fast: true, assignRoles: true, roleBonus: roleBonusFor(style), rotate, rotateAmount: amt, date: fixture?.date || G.date, compGroup: fixture ? compGroup(G, fixture) : null });
   // duties follow caution
   if (C > 0.5) tactic.slots.forEach(s => { const k = slotKind(s.pos); if (['fb', 'wb', 'cm', 'dm', 'wm', 'am'].includes(k)) shiftDuty(s, -1); });
@@ -142,6 +142,25 @@ export function chooseMatchTactic(G, clubId, fixture, opts = {}) {
 export function scoutOpponent(G, oppClubId, fixture) {
   const t = chooseMatchTactic(G, oppClubId, fixture);
   return { tactic: t, label: describeTactic(t) };
+}
+
+// ---------------------------------------------------------------- reading the opponent's shape (free formations)
+/**
+ * Adapt a tactic to the opponent's shape (tactics.computeShape ratios): focus on their weakest channel, sit a notch deeper and counter against an all-out attack,
+ * push up and speed up against a thin back line. Returns the same object when nothing changes, else an adjusted shallow copy.
+ */
+export function reactToShape(tactic, ownShape, oppShape) {
+  if (!tactic || !oppShape) return tactic;
+  const ip = { ...tactic.ip }, oop = { ...tactic.oop }; let changed = false;
+  const cv = oppShape.cover; let w = 0; for (let c = 1; c < 3; c++) if (cv[c] < cv[w]) w = c;
+  if (cv[w] < 0.72 && (ip.focus || 'mixed') === 'mixed') { ip.focus = ['right', 'center', 'left'][w]; changed = true; } // opp x is mirrored relative to ours
+  if (oppShape.attTot > 1.4) {
+    if (!ip.counter) { ip.counter = true; changed = true; }
+    if (oop.block === 'high') { oop.block = 'mid'; changed = true; }
+    if (oop.line === 'higher') { oop.line = 'normal'; changed = true; }
+  }
+  if (oppShape.coverTot < 0.8) { if (ip.mentality < 7) { ip.mentality += 1; changed = true; } if (ip.tempo !== 'high') { ip.tempo = 'high'; changed = true; } }
+  return changed ? { ...tactic, ip, oop } : tactic;
 }
 
 // ---------------------------------------------------------------- in-match

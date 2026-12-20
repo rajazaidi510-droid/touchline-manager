@@ -6,7 +6,7 @@ import { posInLeague, EXPECT, ordinal } from './helpers.js';
 import { fmtMoney } from '../core/util.js';
 import { fmtShort } from '../core/date.js';
 
-const LABEL = { tv: 'TV & prize pool', gate: 'Matchday', commercial: 'Commercial', prize: 'Prize money', sales: 'Player sales', wages: 'Wages', purchases: 'Transfer fees paid', other: 'Other' };
+const LABEL = { instalments: 'Instalments', addOns: 'Add-on payments', bonuses: 'Player bonuses', signingFees: 'Signing and agent fees', fees: 'Signing and agent fees', tv: 'TV & prize pool', gate: 'Matchday', commercial: 'Commercial', prize: 'Prize money', sales: 'Player sales', wages: 'Wages', purchases: 'Transfer fees paid', other: 'Other' };
 
 function flows(sum, fin) {
   // prefer module summary if it has income/expense maps, else club.seasonFin
@@ -46,6 +46,8 @@ export function financeScreen() {
   }
   root.appendChild(flowCard('Income this season', inc, ''));
   root.appendChild(flowCard('Spending this season', exp, 'd'));
+  const pay = sum && sum.payables;
+  if (pay && (pay.totalOwes || pay.totalOwed)) root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Instalments and add-ons'), h('div', { class: 'kv' }, h('div', null, h('span', null, 'You owe clubs'), h('b', { class: 'red' }, fmtMoney(pay.totalOwes || 0))), h('div', null, h('span', null, 'Clubs owe you'), h('b', { class: 'grn' }, fmtMoney(pay.totalOwed || 0))))));
   root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Board'),
     h('div', { class: 'kv' }, h('div', null, h('span', null, 'Expectation'), h('b', null, EXPECT[c.board?.expectation] || c.board?.expectation || '-')), h('div', null, h('span', null, 'Current position'), h('b', null, p ? `${ordinal(p.pos)} of ${p.n}` : '-'))),
     h('div', { style: { marginTop: '12px' } }, h('div', { class: 'row sp sm' }, h('span', { class: 'mu' }, 'Confidence in you'), h('b', null, Math.round(conf) + '%')), bar(conf, 100, conf < 35 ? 'd' : conf < 55 ? 'w' : ''),

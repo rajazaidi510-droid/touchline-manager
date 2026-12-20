@@ -173,6 +173,7 @@ export function autoPickLineup(G, clubId, tactic, opts = {}) {
   if (opts.fillOnly && Array.isArray(tactic.lineup)) {
     for (let i = 0; i < 11; i++) { const id = tactic.lineup[i]; const p = G.players[id]; if (id != null && !used.has(id) && isAvailable(p, clubId, date, group)) { lineup[i] = id; used.add(id); } }
   }
+  const gi = Math.max(0, gkIndex(tactic));
   const memo = new Map();
   const roleBased = !opts.fast && !opts.assignRoles;
   const rot = !!opts.rotate; const amt = opts.rotateAmount ?? 1;
@@ -181,25 +182,27 @@ export function autoPickLineup(G, clubId, tactic, opts = {}) {
     const s = slots[i];
     let base = roleBased ? roleRating(p, s.role, s.duty, s.pos) : posOvr(p, slotToPos(s.pos));
     base += (p.form || 0) - condPenalty(p, rot);
-    if (rot && i > 0) base -= amt * (R.next() * 4);
-    if (i === 0 && p.pos !== 'GK') base -= 25;
+    if (rot && i !== gi) base -= amt * (R.next() * 4);
+    if (i === gi && p.pos !== 'GK') base -= 25;
+    if (i !== gi && p.pos === 'GK') base -= 25;
     memo.set(k, base); return base;
   };
   const free = [], pool = cands.filter(p => !used.has(p.id));
   for (let i = 0; i < 11; i++) if (lineup[i] == null) free.push(i);
   // GK first
-  const order = free.slice().sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : 0));
+  const order = free.slice().sort((a, b) => (a === gi ? -1 : b === gi ? 1 : 0));
   if (free.length === 11) {
     const n = pool.length, sc = new Float64Array(11 * n);
     for (let i = 0; i < 11; i++) for (let j = 0; j < n; j++) sc[i * n + j] = score(pool[j], i);
     const sDone = new Uint8Array(11), pDone = new Uint8Array(n);
     for (let round = 0; round < 11; round++) {
       let bi = -1, bj = -1, bv = -1e9;
-      for (let i = 0; i < 11; i++) { if (sDone[i] || (round > 0 && i === 0 && !sDone[0] && false)) continue; for (let j = 0; j < n; j++) { if (pDone[j]) continue; const v = sc[i * n + j] + (i === 0 && round === 0 ? 1000 : 0); if (v > bv) { bv = v; bi = i; bj = j; } } }
+      for (let i = 0; i < 11; i++) { if (sDone[i]) continue; for (let j = 0; j < n; j++) { if (pDone[j]) continue; const v = sc[i * n + j] + (i === gi && round === 0 ? 1000 : 0); if (v > bv) { bv = v; bi = i; bj = j; } } }
       if (bi < 0) break; sDone[bi] = 1; pDone[bj] = 1; lineup[bi] = pool[bj].id; used.add(pool[bj].id);
     }
     // swap improvement
-    for (let pass = 0; pass < 2; pass++) for (let i = 1; i < 11; i++) for (let j = i + 1; j < 11; j++) {
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < 11; i++) for (let j = i + 1; j < 11; j++) {
+      if (i === gi || j === gi) continue;
       const a = G.players[lineup[i]], b = G.players[lineup[j]]; if (!a || !b) continue;
       if (score(a, j) + score(b, i) > score(a, i) + score(b, j) + 0.5) { lineup[i] = b.id; lineup[j] = a.id; }
     }
@@ -286,8 +289,14 @@ export function changeFormation(G, clubId, tactic, formation, opts = {}) {
 export function validateTactic(G, clubId, tactic, opts = {}) {
   const errs = [];
   if (!tactic) return ['No tactic'];
-  const F0 = FORMATIONS[tactic.formation]; if (!F0) errs.push('Unknown formation');
+  const custom = tactic.formation === 'Custom';
+  if (!custom && !FORMATIONS[tactic.formation]) errs.push('Unknown formation');
   if (!Array.isArray(tactic.slots) || tactic.slots.length !== 11) errs.push('Tactic needs 11 slots');
+  else {
+    const gks = tactic.slots.filter(s => s.pos === 'GK').length;
+    if (gks !== 1) errs.push(gks === 0 ? 'You need a goalkeeper: exactly one slot must be the goalkeeper' : 'Only one goalkeeper is allowed');
+    if (custom) tactic.slots.forEach((s, i) => { if (!(Number.isFinite(s.x) && Number.isFinite(s.y) && s.x >= 0 && s.x <= 100 && s.y >= 0 && s.y <= 100)) errs.push(`Slot ${i + 1} has no valid pitch position`); });
+  }
   if (!Array.isArray(tactic.lineup) || tactic.lineup.length !== 11) { errs.push('Lineup needs 11 players'); return errs; }
   const date = opts.date || G.date, group = opts.compGroup || null; const seen = new Set();
   tactic.lineup.forEach((id, i) => {
@@ -301,7 +310,7 @@ export function validateTactic(G, clubId, tactic, opts = {}) {
     if (s && !roleAllowed(s.pos, s.role, null) && s.role !== 'GK') errs.push(`Invalid role for ${s.pos}`);
     if (s && getRole(s.role) && !getRole(s.role).duties.includes(s.duty)) errs.push(`Invalid duty for ${s.role}`);
   });
-  const gk = G.players[tactic.lineup[0]]; if (gk && gk.pos !== 'GK') errs.push('Goalkeeper slot is not a goalkeeper');
+  const gi = gkIndex(tactic); const gk = G.players[tactic.lineup[gi >= 0 ? gi : 0]]; if (gk && gk.pos !== 'GK') errs.push('Goalkeeper slot is not a goalkeeper');
   for (const id of tactic.bench || []) { if (seen.has(id)) errs.push('Bench player is also in the XI'); seen.add(id); const p = G.players[id]; if (!p || p.clubId !== clubId) errs.push('Bench player not at club'); }
   if ((tactic.bench || []).length > 9) errs.push('Bench too large');
   const ip = tactic.ip, oop = tactic.oop;
@@ -365,12 +374,65 @@ export function buildEntries(G, tactic, energy = null, lineup = null, comp = nul
     const duty = role.duties.includes(s.duty) ? s.duty : role.duties[0];
     const e = energy ? energy[i] : clamp(((p.fitness ?? 100) / 100) * (0.94 + 0.06 * (p.sharpness ?? 70) / 100), 0.3, 1);
     let c = comp && comp.get(p.id); if (!c) { c = composites(p); if (comp) comp.set(p.id, c); }
-    out.push({ i, p, slot: s.pos, gp, kind: slotKind(s.pos), role, duty, fx: effectsFor(role.id, duty), e, mt: 0.88 + 0.12 * e, mp: 0.62 + 0.38 * e, f: p.form || 0, c });
+    const [sx, sy] = slotXY(tactic, i);
+    out.push({ i, p, slot: s.pos, gp, x: sx, y: sy, kind: slotKind(s.pos), role, duty, fx: effectsFor(role.id, duty), e, mt: 0.88 + 0.12 * e, mp: 0.62 + 0.38 * e, f: p.form || 0, c });
   }
   return out;
 }
 
 const gv = (e, k) => e.p.attrs[k] * ({ acceleration: 1, sprintSpeed: 1, stamina: 1, strength: 1, jumping: 1, agility: 1, balance: 1 }[k] ? e.mp : e.mt) + e.f;
+
+// ---------------------------------------------------------------- geometry of the XI (free-placement aware)
+const CH_X = [17, 50, 83];
+const memb = x => { const a = CH_X.map(c => Math.max(0, 1 - Math.abs(x - c) / 42)); const t = a[0] + a[1] + a[2] || 1; return [a[0] / t, a[1] / t, a[2] / t]; };
+const COVER_W = { cb: 1, fb: 1, wb: 0.9, dm: 1, cm: 0.95, wm: 0.8, am: 0.7, wf: 0.6, st: 0.5, gk: 0 };
+const ATT_W = { st: 1, wf: 1, am: 0.85, wm: 0.7, cm: 0.45, wb: 0.5, fb: 0.3, dm: 0.2, cb: 0.1, gk: 0 };
+const dY = y => clamp((62 - y) / 44, 0, 1), aY = y => clamp((y - 45) / 40, 0, 1), mY = y => clamp(1 - Math.abs(y - 50) / 28, 0, 1);
+/** Raw geometry sums per channel (left, centre, right) for a list of {kind,x,y,fx?}. */
+function rawShape(list) {
+  const cover = [0, 0, 0], att = [0, 0, 0], mid = [0, 0, 0]; let wide = 0; const ys = [];
+  for (const e of list) {
+    if (e.kind === 'gk') continue;
+    const m = memb(e.x), fx = e.fx;
+    const cw = (COVER_W[e.kind] ?? 0.7) * dY(e.y) * (1 + (fx ? 0.5 * fx.rest : 0));
+    const aw = (ATT_W[e.kind] ?? 0.3) * aY(e.y) * (1 + (fx ? 0.3 * (fx.box + fx.runs + fx.shoot * 0.5) : 0));
+    const mw = mY(e.y) * (e.kind === 'cb' ? 0.6 : 1);
+    for (let c = 0; c < 3; c++) { cover[c] += cw * m[c]; att[c] += aw * m[c]; mid[c] += mw * m[c]; }
+    if (e.y >= 45 && Math.abs(e.x - 50) >= 32) wide++;
+    ys.push(e.y);
+  }
+  ys.sort((a, b) => a - b); const n = ys.length;
+  const lo = n ? ys.slice(0, Math.min(3, n)) : [20], hi = n ? ys.slice(Math.max(0, n - 3)) : [80];
+  const lineY = lo.reduce((a, b) => a + b, 0) / lo.length, topY = hi.reduce((a, b) => a + b, 0) / hi.length;
+  return { cover, att, mid, wide, lineY, stretch: topY - lineY };
+}
+// reference geometry = average over the built-in formations (so ratios are ~1 for ordinary shapes)
+const REF = (() => {
+  const acc = { cover: [0, 0, 0], att: [0, 0, 0], mid: [0, 0, 0], wide: 0, lineY: 0, stretch: 0 }; let n = 0;
+  for (const f of Object.values(FORMATIONS)) {
+    const r = rawShape(f.slots.map(s => ({ kind: slotKind(s.pos), x: s.x, y: s.y, fx: null })));
+    for (const k of ['cover', 'att', 'mid']) for (let c = 0; c < 3; c++) acc[k][c] += r[k][c];
+    acc.wide += r.wide; acc.lineY += r.lineY; acc.stretch += r.stretch; n++;
+  }
+  for (const k of ['cover', 'att', 'mid']) for (let c = 0; c < 3; c++) acc[k][c] /= n;
+  acc.wide /= n; acc.lineY /= n; acc.stretch /= n;
+  // symmetric references per channel (left/right share the average)
+  for (const k of ['cover', 'att', 'mid']) { const a = (acc[k][0] + acc[k][2]) / 2; acc[k][0] = a; acc[k][2] = a; }
+  return acc;
+})();
+/** Ratios of the XI's shape against the reference formation shape: {cover:[l,c,r], att:[l,c,r], coverTot, attTot, mid, wide, lineY, stretch, compact}. */
+export function computeShape(ents) {
+  const r = rawShape(ents);
+  const rt = (a, ref) => a.map((v, c) => Math.max(0.08, v / ref[c]));
+  const sum = a => a[0] + a[1] + a[2];
+  return { cover: rt(r.cover, REF.cover), att: rt(r.att, REF.att), coverTot: Math.max(0.08, sum(r.cover) / sum(REF.cover)), attTot: Math.max(0.08, sum(r.att) / sum(REF.att)), attRaw: r.att, mid: Math.max(0.08, sum(r.mid) / sum(REF.mid)),
+    wide: r.wide, wideRef: REF.wide, lineY: r.lineY, lineRef: REF.lineY, stretch: r.stretch, compact: clamp((REF.stretch - r.stretch) / 20, -1, 1) };
+}
+/** Shape summary of a tactic (no players needed): same fields as computeShape. */
+export function shapeOf(tactic) {
+  const list = []; tactic.slots.forEach((s, i) => { const [x, y] = slotXY(tactic, i); list.push({ kind: slotKind(s.pos), x, y, fx: null }); });
+  return computeShape(list);
+}
 
 /** Numeric team profile (attribute aggregates on ~40..90 scale plus instruction-derived tendencies). opts.noRating skips the role-rating average. */
 export function computeProfile(ents, tactic, opts = {}) {
@@ -411,14 +473,15 @@ export function computeProfile(ents, tactic, opts = {}) {
   P.tempo = ip.tempo === 'high' ? 1.14 : ip.tempo === 'low' ? 0.88 : 1;
   P.dir = clamp({ short: 0.05, mixed: 0.13, direct: 0.28 }[ip.passing || 'mixed'] + { playOut: -0.03, mixed: 0, longBall: 0.14 }[ip.buildUp || 'mixed'] + (M - 4) * 0.008 + (ip.tempo === 'high' ? 0.02 : 0), 0.02, 0.5);
   P.widthI = ip.width === 'wide' ? 1 : ip.width === 'narrow' ? -1 : 0;
-  P.crossType = ip.crosses || 'mixed';
+  P.crossType = ip.crosses || 'mixed'; P.focus = ip.focus || 'mixed';
   P.counter = ip.counter ? 1 : 0;
   P.patience = (ip.workIntoBox ? 0.5 : 0.2) + (ip.passing === 'short' ? 0.25 : ip.passing === 'direct' ? -0.15 : 0.05) + (ip.tempo === 'low' ? 0.12 : ip.tempo === 'high' ? -0.1 : 0);
   P.shootOnSight = ip.shootOnSight ? 1 : 0;
   P.dribbleMore = ip.dribbleMore ? 1 : 0;
   P.timeWaste = ip.timeWasting ? 1 : 0;
   P.blockV = { low: 0, mid: 0.5, high: 1 }[oop.block || 'mid'];
-  P.line = clamp(0.5 * ({ low: 0.12, mid: 0.5, high: 0.88 }[oop.block || 'mid']) + 0.5 * (0.5 + { deeper: -0.3, normal: 0, higher: 0.3 }[oop.line || 'normal']), 0, 1);
+  P.shape = computeShape(ents);
+  P.line = clamp(0.5 * ({ low: 0.12, mid: 0.5, high: 0.88 }[oop.block || 'mid']) + 0.5 * (0.5 + { deeper: -0.3, normal: 0, higher: 0.3 }[oop.line || 'normal']) + clamp(0.011 * (P.shape.lineY - P.shape.lineRef), -0.22, 0.4), 0, 1);
   P.pressLvl = ((oop.press || 3) - 1) / 4;
   P.offTrap = oop.offsideTrap ? 1 : 0;
   P.tackling = oop.tackling === 'getStuckIn' ? 1 : oop.tackling === 'stayOnFeet' ? -1 : 0;
@@ -444,7 +507,7 @@ export function teamStrength(G, clubId, formation = null) {
   const key = clubId + '|' + fid; const hit = c.squad.get(key);
   const dn = dayNum(G.date);
   if (hit && dn - hit.dn < 7 && dn >= hit.dn && hit.n === club.playerIds.length) return hit.v;
-  const F0 = FORMATIONS[fid] || FORMATIONS['4-3-3'];
+  const F0 = FORMATIONS[fid] || (fid === 'Custom' && club.tactic?.slots?.length === 11 ? { id: 'Custom', slots: club.tactic.slots } : FORMATIONS['4-3-3']);
   const tmp = { formation: F0.id, slots: copySlots(F0.slots), lineup: [], bench: [], ip: {}, oop: {}, takers: {} };
   autoPickLineup(G, clubId, tmp, { fast: true, date: G.date });
   let s = 0, n = 0;

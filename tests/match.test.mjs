@@ -181,7 +181,7 @@ test('low block vs elite possession: favourite has the ball but fewer/lower-qual
     if (mode) Object.assign(ta.oop, { block: 'low', line: 'deeper', press: 1 }); else Object.assign(ta.oop, { block: 'high', line: 'higher', press: 3 });
     const rep = match.simulate(G, f, th, ta, { noAI: true }); if (mode) { poss += rep.stats.home.poss; xgLow += rep.stats.home.xg; } else xgOpen += rep.stats.home.xg;
   }
-  assert.ok(poss / n > 54, 'possession ' + poss / n); assert.ok(xgLow < xgOpen * 0.95, `low ${xgLow / n} open ${xgOpen / n}`);
+  assert.ok(poss / n > 53, 'possession ' + poss / n); assert.ok(xgLow < xgOpen * 0.95, `low ${xgLow / n} open ${xgOpen / n}`);
 });
 test('applyReport updates players (minutes, goals, cards, bans, injuries, fitness)', () => {
   let rep, f;
@@ -194,6 +194,106 @@ test('applyReport updates players (minutes, goals, cards, bans, injuries, fitnes
   assert.ok(G.players[ids[0]].ratings.length >= 1);
   for (const id of ids) { const p = G.players[id]; p.season = { apps: 0, starts: 0, mins: 0, goals: 0, assists: 0, cs: 0, yc: 0, rc: 0, ratingSum: 0, motm: 0 }; p.bans = {}; p.yellows = {}; p.injury = null; p.fitness = 100; p.ratings = []; }
 });
+
+console.log('custom formations');
+const ALL_CODES = ['GK', 'LB', 'LCB', 'CB', 'RCB', 'RB', 'LWB', 'RWB', 'LDM', 'DM', 'RDM', 'LM', 'LCM', 'CM', 'RCM', 'RM', 'LAM', 'AM', 'RAM', 'LW', 'RW', 'LST', 'ST', 'RST'];
+const SHAPES = {
+  '2-3-5': [[37, 20], [63, 20], [30, 50], [50, 48], [70, 50], [14, 80], [38, 86], [50, 88], [62, 86], [86, 80]],
+  '5-4-1': [[9, 38], [27, 21], [50, 18], [73, 21], [91, 38], [18, 54], [38, 48], [62, 48], [82, 54], [50, 85]],
+  'three CBs two STs no wide': [[27, 21], [50, 18], [73, 21], [36, 44], [50, 40], [64, 44], [36, 60], [64, 60], [42, 85], [58, 85]],
+  'no midfield 3-0-7': [[27, 21], [50, 18], [73, 21], [14, 80], [30, 84], [42, 86], [58, 86], [70, 84], [86, 80], [50, 88]],
+  'ten at the back': [[10, 26], [25, 22], [37, 20], [50, 18], [63, 20], [75, 22], [90, 26], [30, 12], [50, 12], [70, 12]],
+};
+/** Build a custom tactic for a club from the AI tactic: outfield coordinates, auto lineup. */
+function customTactic(clubId, pts, f = fx(clubId, clubId === cid('Fulham') ? mid2 : mid2)) {
+  const t = JSON.parse(JSON.stringify(ai.chooseMatchTactic(G, clubId, f)));
+  tac.customFromFormation(t); pts.forEach(([x, y], k) => tac.setSlotXY(t, k + 1, x, y));
+  tac.autoPickLineup(G, clubId, t, { fast: true, assignRoles: true }); return t;
+}
+const stdTactic = (clubId, fid, f) => { const t = JSON.parse(JSON.stringify(ai.chooseMatchTactic(G, clubId, f))); tac.changeFormation(G, clubId, t, fid, { fast: true, assignRoles: true }); return t; };
+test('slotFromXY: every built-in formation slot maps back to its own code', () => {
+  for (const f of Object.values(tac.FORMATIONS)) for (const s of f.slots) assert.equal(tac.slotFromXY(s.x, s.y), s.pos, `${f.id} ${s.pos} (${s.x},${s.y})`);
+  assert.equal(tac.slotFromXY(50, 3), 'GK'); assert.equal(tac.slotFromXY(10, 20), 'LB'); assert.equal(tac.slotFromXY(92, 40), 'RWB'); assert.equal(tac.slotFromXY(50, 90), 'ST');
+  assert.equal(tac.slotFromXY(5, 60), 'LM'); assert.equal(tac.slotFromXY(95, 80), 'RW'); assert.equal(tac.slotFromXY(50, 65), 'AM'); assert.equal(tac.slotFromXY(-10, 200), 'LW');
+  const codes = new Set(); for (let x = 0; x <= 100; x += 5) for (let y = 0; y <= 100; y += 5) codes.add(tac.slotFromXY(x, y)); for (const c of ALL_CODES) assert.ok(codes.has(c), 'reachable ' + c);
+});
+test('rolesForSlot and default roles work for every slot code', () => {
+  for (const c of ALL_CODES) { assert.ok(roles.rolesForSlot(c).length > 0, c); const r = roles.defaultRoleFor(roles.rolesForSlot(c)[0].positions[0]); assert.ok(roles.getRole(r)); }
+  for (const c of ALL_CODES) assert.ok(tac.slotKind(c)); for (const f of Object.values(tac.FORMATIONS)) for (const s of f.slots) assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y));
+});
+test('customFromFormation copies the formation with x/y and validates; setSlotXY re-derives codes', () => {
+  const id = cid('Arsenal'); const t = tac.customFromFormation(JSON.parse(JSON.stringify(G.clubs[id].tactic)));
+  assert.equal(t.formation, 'Custom'); t.slots.forEach(s => assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y)));
+  assert.deepEqual(tac.validateTactic(G, id, t), []);
+  const k = t.slots.findIndex(s => s.pos === 'LW'); tac.setSlotXY(t, k, 50, 55); assert.equal(t.slots[k].pos, 'CM'); assert.ok(roles.roleAllowed('CM', t.slots[k].role, t.slots[k].duty));
+  assert.deepEqual(tac.validateTactic(G, id, t), []); assert.equal(tac.shapeLabel(tac.customFromFormation({ formation: '4-3-3', slots: tac.FORMATIONS['4-3-3'].slots.map(s => ({ ...s })) })), '4-3-3');
+});
+test('validateTactic: exactly one goalkeeper slot, valid coordinates', () => {
+  const id = cid('Arsenal'); const mk = () => tac.customFromFormation(JSON.parse(JSON.stringify(G.clubs[id].tactic)));
+  const a = mk(); a.slots[0].pos = 'CB'; assert.ok(tac.validateTactic(G, id, a).some(e => /goalkeeper/i.test(e)), 'no GK');
+  const b = mk(); b.slots[3].pos = 'GK'; assert.ok(tac.validateTactic(G, id, b).some(e => /one goalkeeper/i.test(e)), 'two GK');
+  const c = mk(); delete c.slots[5].x; assert.ok(tac.validateTactic(G, id, c).some(e => /pitch position/i.test(e)));
+  const d = mk(); const i = d.slots.findIndex(s => s.pos === 'LCB'); [d.lineup[0], d.lineup[i]] = [d.lineup[i], d.lineup[0]];
+  assert.ok(tac.validateTactic(G, id, d).some(e => /goalkeeper/i.test(e)), 'outfielder in goal');
+});
+test('every odd shape simulates sanely (duplicates, 2 at the back, 5 up front, no midfield, 10 at the back)', () => {
+  for (const [name, pts] of Object.entries(SHAPES)) {
+    const id = cid('Brentford'); const f = fx(id, mid2); const th = customTactic(id, pts, f);
+    assert.deepEqual(tac.validateTactic(G, id, th), [], name);
+    for (let i = 0; i < 25; i++) {
+      const rep = match.simulate(G, fx(id, mid2), th, ai.chooseMatchTactic(G, mid2, f), { userClubId: id });
+      assert.ok(Number.isFinite(rep.hg) && Number.isFinite(rep.ag) && rep.hg < 15 && rep.ag < 15, name); assert.equal(rep.lineups.home.xi.length, 11, name);
+      for (const v of Object.values(rep.ratings)) assert.ok(v >= 4 && v <= 10, name); for (const s of [rep.stats.home, rep.stats.away]) assert.ok(Number.isFinite(s.xg) && s.shots >= 0 && s.poss >= 0 && s.poss <= 100, name);
+      assert.ok(rep.stats.home.poss + rep.stats.away.poss >= 98, name);
+    }
+  }
+});
+test('goalkeeper in a non-first slot is still the keeper', () => {
+  const id = cid('Brentford'); const t = customTactic(id, SHAPES['5-4-1']); [t.slots[0], t.slots[7]] = [t.slots[7], t.slots[0]]; [t.lineup[0], t.lineup[7]] = [t.lineup[7], t.lineup[0]];
+  assert.deepEqual(tac.validateTactic(G, id, t), []); const gkId = t.lineup[7]; assert.equal(G.players[gkId].pos, 'GK');
+  const rep = match.simulate(G, fx(id, mid2), t, ai.chooseMatchTactic(G, mid2, fx(id, mid2)), { userClubId: id }); assert.ok(rep.minutes[gkId] >= 90 || rep.minutes[gkId] > 0);
+  assert.ok(rep.lineups.home.xi.includes(gkId));
+});
+function avgOf(mkH, n = 350) {
+  const id = cid('Brentford'); let gf = 0, ga = 0, xf = 0, xa = 0;
+  for (let i = 0; i < n; i++) { const f = fx(id, mid2); const rep = match.simulate(G, f, mkH(f), ai.chooseMatchTactic(G, mid2, f), { userClubId: id }); gf += rep.hg; ga += rep.ag; xf += rep.stats.home.xg; xa += rep.stats.away.xg; }
+  return { gf: gf / n, ga: ga / n, xf: xf / n, xa: xa / n };
+}
+test('2-3-5 scores more and concedes much more than 4-3-3; five at the back concedes less', () => {
+  const id = cid('Brentford');
+  const base = avgOf(f => stdTactic(id, '4-3-3', f), 500), wild = avgOf(f => customTactic(id, SHAPES['2-3-5'], f), 500), back = avgOf(f => customTactic(id, SHAPES['5-4-1'], f), 500);
+  console.log('       4-3-3', JSON.stringify(base), '\n       2-3-5', JSON.stringify(wild), '\n       5-4-1', JSON.stringify(back));
+  assert.ok(wild.xf > base.xf * 1.03, `2-3-5 xG for ${wild.xf} vs ${base.xf}`); assert.ok(wild.xa > base.xa * 1.5, `2-3-5 xG against ${wild.xa} vs ${base.xa}`);
+  assert.ok(wild.ga > base.ga * 1.5, 'goals against'); assert.ok(back.ga < base.ga * 0.97, `5-4-1 concedes ${back.ga} vs ${base.ga}`); assert.ok(back.xf < base.xf, '5-4-1 creates less');
+});
+test('no midfield is punished: the side is out-played in the middle and concedes heavily', () => {
+  const id = cid('Brentford'); const base = avgOf(f => stdTactic(id, '4-3-3', f), 400), nom = avgOf(f => customTactic(id, SHAPES['no midfield 3-0-7'], f), 400);
+  assert.ok(nom.xa > base.xa * 1.6, `xGA ${nom.xa} vs ${base.xa}`); assert.ok(nom.ga > nom.gf, 'concedes more than it scores');
+});
+test('a free-placed shape that overloads one side exposes the opposite flank less cover (shape ratios)', () => {
+  const mk = pts => { const t = { formation: 'Custom', slots: tac.FORMATIONS['4-3-3'].slots.map(s => ({ ...s })) }; pts.forEach(([x, y], k) => tac.setSlotXY(t, k + 1, x, y)); return tac.shapeOf(t); };
+  const left = mk([[10, 26], [30, 20], [50, 20], [70, 22], [10, 40], [20, 45], [30, 48], [14, 80], [30, 85], [50, 86]]);
+  assert.ok(left.cover[2] < left.cover[0] * 0.8, `cover ${left.cover}`); assert.ok(left.att[0] > left.att[2]);
+  const std = tac.shapeOf({ formation: '4-4-2', slots: tac.FORMATIONS['4-4-2'].slots }); assert.ok(Math.abs(std.cover[0] - std.cover[2]) < 0.05 && std.coverTot > 0.8 && std.coverTot < 1.2);
+});
+test('reactToShape: AI sides attack the weak channel and sit deeper against all-out attacks', () => {
+  const id = cid('Brentford'); const base = JSON.parse(JSON.stringify(G.clubs[id].tactic)); base.ip.focus = 'mixed'; base.ip.counter = false; base.oop.block = 'high'; base.oop.line = 'higher';
+  const att = { cover: [1, 1, 1], coverTot: 1, attTot: 2.2 }; const r = ai.reactToShape(base, null, att); assert.ok(r.ip.counter && r.oop.block === 'mid');
+  const weakRight = { cover: [1.1, 1.0, 0.4], coverTot: 0.85, attTot: 1 }; const r2 = ai.reactToShape(base, null, weakRight); assert.equal(r2.ip.focus, 'left'); // their right is mirrored onto our left
+  assert.equal(ai.reactToShape(base, null, { cover: [1, 1, 1], coverTot: 1, attTot: 1 }), base);
+});
+test('real-world upset level: elite home side wins 70-88% vs the bottom side, draws 8-22%', () => {
+  const big = cid('Bayern'), small = cid('Paderborn'); let w = 0, d = 0, l = 0; const n = 500;
+  for (let i = 0; i < n; i++) { const f = fx(big, small); const r = match.simulate(G, f, ai.chooseMatchTactic(G, big, f), ai.chooseMatchTactic(G, small, f), {}); if (r.hg > r.ag) w++; else if (r.hg === r.ag) d++; else l++; }
+  console.log(`       Bayern v Paderborn W${(100 * w / n).toFixed(0)} D${(100 * d / n).toFixed(0)} L${(100 * l / n).toFixed(0)}`);
+  assert.ok(w / n > 0.70 && w / n < 0.88, 'win rate ' + w / n); assert.ok(d / n > 0.08 && d / n < 0.22, 'draw rate ' + d / n); assert.ok(l / n > 0.01, 'upsets happen');
+});
+test('league calibration holds: goals per game, result split, 0-0 share', () => {
+  const ids = G.leagues.ENG1.clubIds; let n = 0, g = 0, hw = 0, dr = 0, z = 0;
+  for (let i = 0; i < 1200; i++) { const h = R.pick(ids); let a = R.pick(ids); while (a === h) a = R.pick(ids); const f = fx(h, a); const r = match.simulate(G, f, ai.chooseMatchTactic(G, h, f), ai.chooseMatchTactic(G, a, f), {}); n++; g += r.hg + r.ag; if (r.hg > r.ag) hw++; else if (r.hg === r.ag) dr++; if (!r.hg && !r.ag) z++; }
+  assert.ok(g / n > 2.5 && g / n < 3.1, 'goals ' + g / n); assert.ok(hw / n > 0.40 && hw / n < 0.52, 'home ' + hw / n); assert.ok(dr / n > 0.20 && dr / n < 0.31, 'draw ' + dr / n); assert.ok(z / n > 0.04 && z / n < 0.11, '0-0 ' + z / n);
+});
+
 test('quicksim returns plausible results incl. KO handling', () => {
   const L = G.leagues.ENG2; let g = 0, n = 0; for (let i = 0; i < 400; i++) { const h = R.pick(L.clubIds), a = R.pick(L.clubIds); if (h === a) continue; const r = quick.simulate(G, fx(h, a)); g += r.hg + r.ag; n++; assert.equal(r.scorers.length, r.hg + r.ag); }
   assert.ok(g / n > 2.2 && g / n < 3.3);

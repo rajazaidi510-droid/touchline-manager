@@ -3,18 +3,23 @@ import { R } from '../core/rng.js';
 import { clamp } from '../core/util.js';
 import { addDays } from '../core/date.js';
 import { posOvr, slotToPos } from './ratings.js';
-import { buildEntries, computeProfile, composites, autoPickLineup, compGroup, isAvailable, slotKind } from './tactics.js';
-import { inMatchAdjust, describeTactic, matchContext } from './ai_tactics.js';
+import { getRole, defaultRoleFor } from './roles.js';
+import { buildEntries, computeProfile, composites, autoPickLineup, compGroup, isAvailable, slotKind, slotXY, slotFromXY, copySlots, shapeLabel } from './tactics.js';
+import { inMatchAdjust, describeTactic, matchContext, reactToShape } from './ai_tactics.js';
 
 // ---------------------------------------------------------------- tuning constants
 const K = {
-  HOME: 0.72,            // home advantage in z-units on creation / pressure resistance / defence
+  HOME: 0.9,            // home advantage in z-units on creation / pressure resistance / defence
   QG: 0.70,               // global gain on quality differences
   PRESS0: 0.17,          // press hit on build-up
-  P_PROG: 0.375, P_LOSE1: 0.195,
+  P_PROG: 0.345, P_LOSE1: 0.195,
   FOUL: 0.06,
+  GAP0: 1.3, GAPB: 0.28, GAP_W: { bu: 0.35, pr: 0.35 },
+  DAY_SD: 0.5, GK_SD: 0.6, FIN_SD: 0.4, XG_SD: 0.12, CONV_SD: 0.12,
+  COMPACT: 0.08, SH_ATT: 0.7, Z1: 1, Z_MID: 0.05, Z_ATT: 0.09, Z_ATP: 0.0, Z_CV: 0.05, Z_CMP: 0.03, CH: 1, XGM: 1.0, TIE: 0.2, SCORE: 0.18, SH_EXP: 0.6, SH_OVA: 0.12, SH_BIAS: 0.2,
   XG_CROSS: 0.082, XG_RUN: 0.20, XG_OPEN: 0.060, XG_LONG: 0.025, XG_CORNER: 0.070,
 };
+if (globalThis.__K) Object.assign(K, globalThis.__K); // tuning hook for experiments
 const KS = { st: 1.0, wf: 0.62, am: 0.5, cm: 0.22, wm: 0.35, dm: 0.07, fb: 0.06, wb: 0.08, cb: 0.03, gk: 0 };
 const KH = { st: 1, wf: 0.45, am: 0.3, cm: 0.25, wm: 0.12, dm: 0.12, cb: 0.18, fb: 0.04, wb: 0.04, gk: 0 };
 const KHS = { st: 1, cb: 1.1, dm: 0.35, cm: 0.3, wf: 0.3, am: 0.2, wm: 0.1, fb: 0.12, wb: 0.1, gk: 0 };
@@ -28,12 +33,20 @@ const KI = { cb: 1.0, fb: 1.0, wb: 1.0, dm: 1.0, cm: 1.0, wm: 1.0, am: 1.0, wf: 
 const CROSS_MOD = { low: { del: 0.04, hdr: -0.05, xg: 0.95 }, mixed: { del: 0, hdr: 0, xg: 1 }, whipped: { del: -0.02, hdr: 0.03, xg: 1.06 }, floated: { del: -0.05, hdr: 0.07, xg: 1.0 } };
 const INJ = [[0.55, 'Knock', 3, 10], [0.25, 'Muscle strain', 10, 28], [0.1, 'Ankle sprain', 14, 35], [0.06, 'Hamstring tear', 28, 70], [0.04, 'Knee ligament', 70, 190]];
 const pow = Math.pow;
-const SCORE_FX = 0.18, TIE_FX = 0.12; // game-state: trailing sides push, leaders manage, level games tighten late (raises draw share)
+const midD = d => d + 1.5 * Math.sign(d) * Math.max(0, Math.abs(d) - 0.45); // midfield superiority: linear for ordinary shapes, amplified for extreme ones
+const ZERO_DAY = { all: 0, gk: 0, fin: 0, xg: 0, conv: 0 };
+// // game-state: trailing sides push, leaders manage, level games tighten late (raises draw share)
 // Soft nonlinearity on quality z-scores: steeper for elite squads, gentler for the very weakest (EA ratings are compressed at the top).
 const nl = v => v > 0.9 ? 0.9 + (v - 0.9) * 1.3 : v < -1.0 ? -1.0 + (v + 1.0) * 0.6 : v;
 // Residual style/shape corrections (goal-difference per match, measured on forced-style experiments + full-season loop) so no style or back-line is a free lunch.
-const STYLE_ADJ = { possession: 0.09, gegenpress: 0.09, counter: -0.065, park_bus: -0.15, pragmatic: -0.02, wing_play: 0.085, direct: -0.065 };
-const FORM_ADJ = { '3-5-2': -0.1, '3-4-3': -0.1, '3-4-2-1': -0.1, '5-3-2': -0.1, '5-4-1': -0.12, '4-5-1': -0.12, '4-3-3': 0.05 };
+const STYLE_ADJ = { possession: 0.16, gegenpress: 0.13, counter: -0.065, park_bus: -0.15, pragmatic: -0.065, wing_play: 0.085, direct: -0.115 };
+const FORM_ADJ = { '3-5-2': -0.14, '3-4-3': 0.06, '3-4-2-1': -0.1, '5-3-2': -0.1, '5-4-1': -0.12, '4-5-1': -0.02, '4-3-3': 0.05, '4-2-3-1': 0.05, '4-4-2': -0.05, '4-4-1-1': 0.01 };
+/** Residual formation adjustment; free ('Custom') formations get the one of their back-line size so a 5-at-the-back sketch is not a free lunch either. */
+function formAdj(tac) {
+  if (tac.formation !== 'Custom') return FORM_ADJ[tac.formation] || 0;
+  let nb = 0; for (const s of tac.slots) { const k = slotKind(s.pos); if (k === 'cb' || k === 'fb' || k === 'wb') nb++; }
+  return nb >= 5 ? -0.11 : nb === 3 ? -0.1 : 0.0;
+}
 // League goal environment (target goals per game in each league; engine produces ~2.85 on average).
 const LEAGUE_GOALS = { ENG1: 2.85, ESP1: 2.65, ITA1: 2.62, GER1: 3.1, FRA1: 2.85, POR1: 2.7, NED1: 3.1, TUR1: 2.95, BEL1: 3.0, ENG2: 2.65 };
 
@@ -48,8 +61,15 @@ function pickW(w, n, tot, skip = -1) {
 const z = (v, mu, sd) => (v - mu) / sd;
 
 function cloneTactic(t) {
-  return { formation: t.formation, slots: t.slots.map(s => ({ pos: s.pos, role: s.role, duty: s.duty })), lineup: [...t.lineup], bench: [...(t.bench || [])],
-    ip: { ...t.ip }, oop: { ...t.oop }, takers: { ...(t.takers || {}) } };
+  // bake x/y into every slot (so geometry survives re-ordering), normalise to exactly one keeper in slot 0
+  const slots = copySlots(t.slots.map((s, i) => { const [x, y] = slotXY(t, i); return { ...s, x, y }; })), lineup = [...t.lineup];
+  const gks = []; slots.forEach((s, i) => { if (s.pos === 'GK') gks.push(i); });
+  if (!gks.length) { slots[0].pos = 'GK'; slots[0].role = 'goalkeeper'; slots[0].duty = 'De'; gks.push(0); }
+  for (const i of gks.slice(1)) { slots[i].pos = slotFromXY(slots[i].x, Math.max(slots[i].y, 12)); slots[i].role = slots[i].duty = null; }
+  const gi = gks[0];
+  if (gi > 0) { [slots[0], slots[gi]] = [slots[gi], slots[0]]; [lineup[0], lineup[gi]] = [lineup[gi], lineup[0]]; }
+  for (const s of slots) if (!getRole(s.role)) { s.role = defaultRoleFor(slotToPos(s.pos)); s.duty = getRole(s.role).duties.includes('Su') ? 'Su' : getRole(s.role).duties[0]; }
+  return { formation: t.formation, slots, lineup, bench: [...(t.bench || [])], ip: { ...t.ip }, oop: { ...t.oop }, takers: { ...(t.takers || {}) } };
 }
 
 function makeTeam(G, clubId, tactic, side, fixture, comp) {
@@ -58,7 +78,7 @@ function makeTeam(G, clubId, tactic, side, fixture, comp) {
   const date = fixture.date || G.date, group = compGroup(G, fixture);
   const bad = tac.lineup.some(id => !G.players[id]) || tac.lineup.some(id => G.players[id].clubId !== clubId);
   if (bad || tac.lineup.length < 11) autoPickLineup(G, clubId, tac, { fast: true, date, compGroup: group });
-  const T = { neutral: !!fixture.neutral, side, clubId, club, name: club.short || club.name, base: tac, tac, roster: [], slotR: new Array(11).fill(-1), comp, subsLeft: 5, subPlan: [], subsMade: 0, manDown: 0,
+  const T = { opp: null, neutral: !!fixture.neutral, side, clubId, club, name: club.short || club.name, base: tac, tac, roster: [], slotR: new Array(11).fill(-1), comp, subsLeft: 5, subPlan: [], subsMade: 0, manDown: 0,
     reds: 0, goals: 0, ents: [], entR: [], dirty: true, subMode: null, adj: 0, label: '' };
   const add = (id, slot) => {
     const p = G.players[id]; if (!p) return -1;
@@ -70,6 +90,18 @@ function makeTeam(G, clubId, tactic, side, fixture, comp) {
   const seen = new Set(tac.lineup);
   for (const id of tac.bench) if (!seen.has(id) && G.players[id]) { seen.add(id); add(id, -1); }
   return T;
+}
+
+// ---------------------------------------------------------------- gap compression (real-world upset level)
+const ZF = ['bu', 'pr', 'cr', 'dr', 'pa', 'pd', 'aeA', 'aeD', 'dq', 'gkz'];
+/** Compress very large quality gaps (the weak side is never as helpless, the elite side never as dominant, as raw ratings imply). Reads T.raw, writes the effective z fields. */
+function balance(A, B) {
+  const q = T => (T.raw.bu + T.raw.pr + T.raw.cr + T.raw.dq) / 4;
+  const qa = q(A), qb = q(B), d = qa - qb, ad = Math.abs(d);
+  let sa = 0, sb = 0;
+  if (ad > K.GAP0) { const k = (K.GAP0 + K.GAPB * (ad - K.GAP0)) / ad, m = (qa + qb) / 2; sa = (1 - k) * (qa - m); sb = (1 - k) * (qb - m); }
+  for (const f of ZF) { const w = K.GAP_W[f] ?? 1; A[f] = A.raw[f] - w * sa; B[f] = B.raw[f] - w * sb; }
+  A.setQ = 0.5 * A.crossQ + 0.5 * A.aeA; B.setQ = 0.5 * B.crossQ + 0.5 * B.aeA;
 }
 
 // ---------------------------------------------------------------- team state (profile -> match numbers)
@@ -91,17 +123,25 @@ function rebuild(G, T, comp, opp) {
   T.aeA = g * z(P.aerA, 75.5, 4.2); T.aeD = g * z(P.aerD, 76, 3.5) - 0.1 * md;
   T.dq = g * nl(z(P.defQ, 74, 4)) + ha - 0.5 * md;
   T.gkz = g * nl(z(P.gk, 78, 4.5));
+  const dy = T.day || ZERO_DAY;
+  T.bu += 0.5 * dy.all; T.pr += dy.all; T.cr += dy.all; T.dq += 0.8 * dy.all; T.dr += 0.4 * dy.all; T.gkz += dy.gk; T.aeD += 0.3 * dy.all;
   T.crossQ = g * z(P.crossQ, 72.7, 4.5);
   T.setQ = 0.5 * T.crossQ + 0.5 * T.aeA;
   const pcz = z(P.pressCap, 73, 3.5);
-  T.pressEff = clamp(P.pressLvl, 0, 1) * (0.5 + 0.5 * avgE) * clamp(1 + 0.11 * pcz, 0.7, 1.3) * (1 - 0.12 * md);
+  const sh = P.shape; T.sh = sh;
+  T.raw = {}; for (const f of ZF) T.raw[f] = T[f];
+  if (T.opp && T.opp.raw) balance(T, T.opp);
+  T.pressEff = clamp(P.pressLvl, 0, 1) * (0.5 + 0.5 * avgE) * clamp(1 + 0.11 * pcz, 0.7, 1.3) * (1 - 0.12 * md) * clamp(1 + K.COMPACT * sh.compact + 0.05 * dy.all, 0.8, 1.2);
+  { const sm = a => { const m = (a[0] + a[1] + a[2]) / 3; return a.map(v => 0.6 * v + 0.4 * m); }; T.cvE = sm(sh.cover); T.atE = sm(sh.att); }
+  T.cvr = sh.cover; T.atr = sh.att; T.atTot = sh.attTot; T.cvTot = sh.coverTot; T.midc = clamp(Math.log(sh.mid), -0.9, 0.6); T.compact = sh.compact;
   T.line = P.line; T.dir = P.dir; T.tempo = P.tempo; T.counter = P.counter;
   T.rest = clamp(P.rest - 0.055 * (P.ment - 4), 0, 1);
   T.ment = P.ment; T.patience = P.patience; T.sweep = P.sweep; T.offTrap = P.offTrap; T.forceOut = P.forceOut; T.noShortGK = P.noShortGK; T.tackling = P.tackling; T.counterPress = P.counterPress;
   T.pz0 = T.pressEff * (0.2 + 0.8 * P.line);          // pressure on the opponent's build-up
   T.pz1 = T.pressEff * (0.5 + 0.5 * P.line);          // pressure in midfield
   const ct = CROSS_MOD[P.crossType] || CROSS_MOD.mixed; T.ct = ct;
-  T.wCross = clamp(0.20 + 0.28 * P.wideAtt + 0.10 * P.widthI + 0.2 * P.dir, 0.1, 0.9) * (1 + 0.05 * T.crossQ);
+  T.wCross = clamp(0.20 + 0.28 * P.wideAtt + 0.10 * P.widthI + 0.2 * P.dir, 0.1, 0.9) * (1 + 0.05 * T.crossQ) * clamp(1 + K.CH * 0.10 * (sh.wide - sh.wideRef), 0.6, 1.5);
+  { const f = P.focus, wi = P.widthI; const raw = sh.attRaw; T.chW = [(raw[0] + 0.05) * (f === 'left' ? 1.9 : f === 'right' ? 0.7 : 1) * (1 + 0.2 * wi), (raw[1] + 0.05) * (f === 'center' ? 1.9 : 1) * (1 - 0.2 * wi), (raw[2] + 0.05) * (f === 'right' ? 1.9 : f === 'left' ? 0.7 : 1) * (1 + 0.2 * wi)]; T.chT = T.chW[0] + T.chW[1] + T.chW[2]; }
   T.wThrough = 0.20 + 0.14 * T.pa + 0.5 * P.counter * 0.35 + 0.6 * P.dir + 0.05 * (P.ment - 4);
   T.wCut = 0.20 + 0.16 * clamp(P.cutIn, -1, 3) + 0.14 * P.dribbleMore + 0.04 * T.dr;
   T.wLong = 0.06 + 0.11 * P.shootOnSight + 0.03 * (4 - P.ment) * 0 + 0.03 * (1 - clamp(P.patience, 0, 1));
@@ -151,20 +191,23 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
 
   const events = [], score = [0, 0];
   const st = [mkStats(), mkStats()];
-  let clock = 0, att = R.next() < 0.5 ? 0 : 1, zone = 0, flag = 0, recycle = 0, z2n = 0;
+  let clock = 0, att = R.next() < 0.5 ? 0 : 1, zone = 0, flag = 0, recycle = 0, z2n = 0, chNow = 1, ovNow = 0, shRaw = 0;
   let end = 5400, stoppageSet = false, phase = 0; // phase 0 = 90, 1 = extra time
   let curMin = 0;
   const minOf = () => Math.floor(clock / 60) + 1;
   const labelOf = (m) => (m > 90 && phase === 0 ? `90+${m - 90}` : m > 120 ? `120+${m - 120}` : String(m));
   const ev = (type, t, player, extra = {}) => { const m = Math.min(minOf(), phase === 0 ? 90 + 9 : 129); events.push({ min: m, label: labelOf(m), type, club: T[t].clubId, player: player ? player.id : null, ...extra }); };
-  for (let t = 0; t < 2; t++) { planSubs(T[t]); rebuild(G, T[t], comp); T[t].P0 = T[t].P; }
+  T[0].opp = T[1]; T[1].opp = T[0];
   const userSide = [T[0].clubId === opts.userClubId, T[1].clubId === opts.userClubId];
+  for (let t = 0; t < 2; t++) { const sd = opts.noVariance ? 0 : 1; T[t].day = { all: sd * R.normal(0, K.DAY_SD), gk: sd * R.normal(0, K.GK_SD), fin: sd * R.normal(0, K.FIN_SD), xg: sd * R.normal(0, K.XG_SD), conv: sd * R.normal(0, K.CONV_SD) }; }
+  for (let t = 0; t < 2; t++) { planSubs(T[t]); rebuild(G, T[t], comp); T[t].P0 = T[t].P; }
+  for (let t = 0; t < 2; t++) if (!userSide[t] && !opts.noAI) { const nb = reactToShape(T[t].base, T[t].P0.shape, T[1 - t].P0.shape); if (nb !== T[t].base) { T[t].base = nb; T[t].tac = nb; T[t].dirty = true; rebuild(G, T[t], comp); T[t].P0 = T[t].P; } }
   const ctxCache = [null, null];
   const flex = [0.6, 0.6], style = ['pragmatic', 'pragmatic'];
   for (let t = 0; t < 2; t++) { const m = G.managers?.[T[t].club.managerId]; if (m) { flex[t] = m.flex ?? 0.6; style[t] = m.style || 'pragmatic'; } }
   const lgOf = (id) => LEAGUE_GOALS[G.clubs[id]?.leagueId] || 2.85;
   const lgF = fixture.neutral || compo?.type === 'europe' ? 1 : (LEAGUE_GOALS[compo?.leagueId] || lgOf(fixture.home)) / 2.7;
-  for (let t = 0; t < 2; t++) T[t].adj = ((STYLE_ADJ[style[t]] || 0) + (FORM_ADJ[T[t].tac.formation] || 0)) / 2.7;
+  for (let t = 0; t < 2; t++) T[t].adj = ((STYLE_ADJ[style[t]] || 0) + formAdj(T[t].tac)) / 2.7;
   T[0].label = describeTactic(T[0].tac); T[1].label = describeTactic(T[1].tac);
 
   // ----- shots
@@ -184,9 +227,9 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
     }
     const at = sh.p.attrs, mt = se.mt;
     const fq = (shotType === 'head' || shotType === 'headS') ? (at.headingAccuracy * 0.5 + at.finishing * 0.2 + at.jumping * 0.15 + at.positioning * 0.15) : (at.finishing * 0.55 + at.composure * 0.2 + at.positioning * 0.1 + at.shotPower * 0.15);
-    const fz = ((shotType === 'long' ? at.longShots * 0.6 + at.shotPower * 0.4 : fq) * mt + se.f - 74) / 14;
-    xg *= clamp(1 - 0.05 * D.dq + 0.03 * A.cr + 0.04 * A.ha, 0.8, 1.25) * lgF * Math.exp(A.adj - D.adj);
-    if (clock > 3000) { const gdn = score[a] - score[1 - a]; xg *= gdn < 0 ? 1 + SCORE_FX * Math.min(2, -gdn) : gdn > 0 ? 1 - SCORE_FX * Math.min(2, gdn) : clock > 3900 ? 1 - TIE_FX : 1; }
+    const fz = ((shotType === 'long' ? at.longShots * 0.6 + at.shotPower * 0.4 : fq) * mt + se.f - 74) / 14 + A.day.fin;
+    xg *= clamp(1 - 0.05 * D.dq + 0.03 * A.cr + 0.04 * A.ha, 0.8, 1.25) * lgF * Math.exp(A.adj - D.adj + A.day.xg) * K.XGM * clamp(Math.exp(shRaw - K.SH_BIAS), 0.6, 1.9);
+    if (clock > 3000) { const gdn = score[a] - score[1 - a]; xg *= gdn < 0 ? 1 + K.SCORE * Math.min(2, -gdn) : gdn > 0 ? 1 - K.SCORE * Math.min(2, gdn) : clock > 3900 ? 1 - K.TIE : 1; }
     const gz = D.gkz;
     const xgAdj = clamp(xg * clamp(1 + 0.22 * fz, 0.55, 1.6) * clamp(1 - 0.17 * gz, 0.6, 1.4), 0.002, 0.95);
     sa.shots++; sa.xg += xg; sh.shots++; sh.xg += xg; sa.xgPh[phase ? 2 : clock < 2700 ? 0 : 1] += xg;
@@ -205,7 +248,7 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
       return { res: 'off', sh };
     }
     sa.sot++; sh.sot++; sa.psxg += xgAdj;
-    const pg = clamp(xgAdj / ((1 - pBlock) * pOT), 0.0, 0.97);
+    const pg = clamp(xgAdj / ((1 - pBlock) * pOT) * Math.exp(A.day.conv), 0.0, 0.97);
     if (R.next() < pg) {
       sa.goals++; score[a]++; sh.goals++; A.goals++;
       if (asst) asst.assists++;
@@ -236,7 +279,7 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
 
   function corner(a) {
     const A = T[a], D = T[1 - a], sa = st[a];
-    sa.corners++; clock += 18;
+    sa.corners++; clock += 18; ovNow = 0; shRaw = 0;
     const ae = A.aeA - D.aeD, q = 0.5 * A.crossQ + 0.5 * (A.aeA - D.aeD);
     const taker = pickW(A.w.crosser, A.L, A.wt.crosser);
     if (R.next() < clamp(0.33 + 0.075 * ae + 0.04 * A.crossQ - 0.03 * D.gkz, 0.15, 0.55)) {
@@ -449,8 +492,8 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
       }
       if (zone === 1) {
         dt = 13; const np = 2; sa.passes += np; sa.pass01 += np;
-        const pLose = clamp(K.P_LOSE1 + 0.12 * (D.pz1 - 0.42) - 0.045 * A.pr - 0.02 * A.bu + 0.009 * (A.ment - 4) + (flag === 4 ? 0.05 : 0) + 0.02 * recycle - 0.012 * A.ha, 0.07, 0.4);
-        const pProg = clamp(K.P_PROG + 0.055 * A.cr - 0.045 * D.dq - 0.10 * (1 - D.line) + 0.018 * (A.ment - 4) + 0.03 * (A.tempo - 1) / 0.14 - 0.02 * recycle + 0.02 * A.ha, 0.12, 0.62);
+        const pLose = clamp(K.P_LOSE1 + 0.12 * (D.pz1 - 0.42) - 0.045 * A.pr - 0.02 * A.bu + 0.009 * (A.ment - 4) + (flag === 4 ? 0.05 : 0) + 0.02 * recycle - 0.012 * A.ha - K.Z1 * (K.Z_MID * midD(A.midc - D.midc) - K.Z_CMP * D.compact + K.Z_ATT * Math.log(clamp(A.atTot, 0.4, 2.2))), 0.07, 0.4);
+        const pProg = clamp(K.P_PROG + 0.055 * A.cr - 0.045 * D.dq - 0.10 * (1 - D.line) + 0.018 * (A.ment - 4) + 0.03 * (A.tempo - 1) / 0.14 - 0.02 * recycle + 0.02 * A.ha + K.Z1 * (K.Z_MID * midD(A.midc - D.midc) + K.Z_ATP * Math.log(clamp(A.atTot, 0.4, 2.2)) - K.Z_CV * Math.log(clamp(D.cvTot, 0.3, 1.6))), 0.12, 0.62);
         const r = R.next();
         if (r < pLose) {
           sa.passesOk += 1; sd.def01++; if (R.next() < 0.5) sd.tkl++; else sd.itc++;
@@ -462,11 +505,12 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
       }
       // ---- zone 2
       sa.z2++; z2n++;
+      { let rc = R.next() * A.chT; chNow = rc < A.chW[0] ? 0 : rc < A.chW[0] + A.chW[1] ? 1 : 2; ovNow = -Math.log(clamp(D.cvE[2 - chNow], 0.25, 1.6)); shRaw = K.SH_EXP * ovNow + K.SH_OVA * Math.log((A.atE[chNow] + 0.5) / 1.5) + K.SH_ATT * Math.log(clamp(A.atTot, 0.4, 2.2)); }
       if (flag !== 4 && R.next() < 0.032 + 0.07 * D.offTrap + 0.06 * (D.line - 0.4) + 0.02 * (A.pa - D.pd)) { sa.offsides++; clock += 8 * jit; give(1 - att, 0, 0); continue; }
       dt = 10; sa.passes += 1;
       const cp = 1 - D.line;
       const fast = flag === 1 || flag === 2 || flag === 3;
-      let wC = A.wCross * (1 + 0.55 * cp) * (fast ? 0.45 : 1), wT = A.wThrough * (1 - 0.3 * cp + 0.5 * (D.line - 0.5)) * (fast ? (flag === 1 ? 3.6 : 2.6) : 1) * (flag === 4 ? 0.7 : 1);
+      let wC = A.wCross * (1 + 0.55 * cp) * (fast ? 0.45 : 1) * (K.CH ? (chNow === 1 ? 0.8 : 1.25) : 1), wT = A.wThrough * (1 - 0.3 * cp + 0.5 * (D.line - 0.5)) * (fast ? (flag === 1 ? 3.6 : 2.6) : 1) * (flag === 4 ? 0.7 : 1);
       let wK = A.wCut * (1 + 0.1 * cp) * (fast ? 0.7 : 1), wL = A.wLong * (1 + 1.5 * cp) * (fast ? 0.5 : 1), wW = A.wWork * (1 + 0.6 * cp) * (fast ? 0.1 : 1) * (z2n > 3 ? 0.3 : 1);
       if (flag === 4) { wC *= 1.2; }
       wC = Math.max(0.01, wC); wT = Math.max(0.01, wT); wK = Math.max(0.01, wK);
@@ -474,7 +518,7 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
       if ((r -= wC) < 0) { // cross
         sa.crosses++; sa.passes += 1; dt = 11;
         const ct = A.ct;
-        const pDel = clamp(0.32 + 0.05 * A.crossQ - 0.05 * D.forceOut + ct.del - 0.05 * (1 - A.P.widthI * 0) + (D.line < 0.3 ? 0.03 : 0), 0.15, 0.5);
+        const pDel = clamp(0.32 + 0.04 * ovNow + 0.05 * A.crossQ - 0.05 * D.forceOut + ct.del - 0.05 * (1 - A.P.widthI * 0) + (D.line < 0.3 ? 0.03 : 0), 0.15, 0.5);
         if (R.next() > pDel) { sa.passesOk += 0; if (R.next() < 0.27) { clock += dt * jit; corner(att); continue; } sd.def2++; sd.tkl += R.next() < 0.5 ? 1 : 0; give(1 - att, 1, 0); }
         else {
           sa.crossOk++; const ae = A.aeA - D.aeD;
@@ -488,14 +532,14 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
       } else if ((r -= wT) < 0) { // through ball / run in behind
         sa.passes += 1; dt = 9; sa.through++;
         const fb = flag === 1 ? 0.17 : flag === 2 ? 0.10 : flag === 3 ? 0.13 : flag === 4 ? 0.0 : 0;
-        const pS = clamp(0.18 + 0.055 * A.cr + 0.075 * (A.pa - D.pd) * (0.45 + 0.75 * D.line) - 0.10 * D.sweep - 0.035 * D.dq + fb, 0.04, 0.62);
+        const pS = clamp(0.18 + 0.055 * A.cr + 0.075 * (A.pa - D.pd) * (0.45 + 0.75 * D.line) - 0.10 * D.sweep - 0.035 * D.dq + fb + 0.15 * ovNow, 0.04, 0.62);
         const r2 = R.next();
         if (r2 < pS) { sa.passesOk += 1; const xg = clamp((K.XG_RUN + 0.20 * (R.next() - 0.35)) * (fast ? 1.1 : 1), 0.06, 0.65); const o = shotOutcome(att, 'run', xg, flag); afterShot(att, o); }
         else if (r2 < pS + clamp(0.07 + 0.12 * D.offTrap + 0.12 * (D.line - 0.5), 0.02, 0.4)) { sa.offsides++; give(1 - att, 0, 0); }
         else { sd.def2++; sd.itc++; if (R.next() < 0.28) give(1 - att, 0, 5); else give(1 - att, 1, 0); }
       } else if ((r -= wK) < 0) { // dribble / cut inside
         sa.dribbles++; dt = 9;
-        const pS = clamp(0.34 + 0.055 * A.dr - 0.04 * D.dq, 0.18, 0.55);
+        const pS = clamp(0.34 + 0.055 * A.dr - 0.04 * D.dq + 0.05 * ovNow, 0.18, 0.55);
         if (R.next() < pS) { const xg = K.XG_OPEN * (0.7 + 0.9 * R.next()) * (flag === 4 ? 0.9 : 1); const o = shotOutcome(att, 'open', xg, flag); afterShot(att, o); }
         else { sd.def2++; sd.tkl++; give(1 - att, 1, 0); }
       } else if ((r -= wL) < 0) { // shot from range
@@ -637,7 +681,7 @@ function buildReport(G, fixture, T, st, score, events, x) {
 }
 function summarize(t) {
   const ip = t.base.ip, oop = t.base.oop;
-  return { formation: t.base.formation, mentality: ip.mentality, block: oop.block, press: oop.press, line: oop.line, passing: ip.passing, tempo: ip.tempo, width: ip.width, counter: ip.counter,
+  return { formation: t.base.formation, shape: shapeLabel(t.base), mentality: ip.mentality, block: oop.block, press: oop.press, line: oop.line, passing: ip.passing, tempo: ip.tempo, width: ip.width, counter: ip.counter,
     label: describeTactic(t.base), finalLabel: describeTactic(t.tac) };
 }
 

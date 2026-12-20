@@ -1,11 +1,13 @@
 // Tactics: formation, pitch with slots, role/duty/player pickers, team instructions, set pieces, presets.
-import { h, card, rt, pill, chips, seg, toggle, slider, opt, sheet, toast, empty, pageTitle, confirmSheet } from './dom.js';
+import { h, card, rt, pill, chips, seg, toggle, slider, opt, sheet, toast, empty, pageTitle, confirmSheet, posBadge, posGroup } from './dom.js';
+import * as C from './compat.js';
 import { S, go, userClub, ovrOf, dynOf, rerender, nextFixtureOf, unavailable, isInjured, ageOf } from './ctx.js';
 import { tactics, safe, formationList, formationByName, rolesForSlot, roleRate, roleName, posRate, describe, PRESETS, MENT, DUTY_NAMES, ratings } from './api.js';
 import { famCls } from './player.js';
 import { fitCls } from './squad.js';
 
-const ts = { tab: 'bench' };
+const ts = { tab: 'ip', sel: null };
+const SNAP = 2.5;
 
 export function getTactic() {
   const G = S.G, c = userClub(); if (!c) return null;
@@ -18,7 +20,32 @@ const squad = () => userClub().playerIds.map(id => S.G.players[id]).filter(Boole
 const slotRating = (p, slot) => (p ? (slot.role ? roleRate(p, slot.role, slot.duty) : null) ?? posRate(p, slot.pos) : null);
 const short = p => { const n = p.name.split(' '); return n.length > 1 ? n[n.length - 1] : n[0]; };
 const roleShort = r => { const n = roleName(r); if (!n) return ''; const w = n.replace(/-/g, ' ').split(' ').filter(Boolean); return w.length > 1 ? w.map(x => x[0].toUpperCase()).join('') : n.slice(0, 5); };
-const dutyLabel = d => ({ De: 'DEF', Su: 'SUP', At: 'ATT' }[d] || d || '');
+const snap = v => Math.round(v / SNAP) * SNAP;
+const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/** [x, y] of a slot in engine coordinates (y 0 = own goal). */
+function xyOf(t, i) {
+  if (typeof tactics.slotXY === 'function') { try { return tactics.slotXY(t, i); } catch {} }
+  const s = t.slots[i];
+  if (Number.isFinite(s.x) && Number.isFinite(s.y)) return [s.x, s.y];
+  const f = formationByName(t.formation); const fs = f?.slots?.[i];
+  return fs ? [fs.x, 100 - fs.y] : [50, 50];
+}
+function localSlotFromXY(x, y) {
+  if (y < 10) return 'GK'; const l = x < 50;
+  if (x < 24 || x > 76) return y < 31 ? (l ? 'LB' : 'RB') : y < 48 ? (l ? 'LWB' : 'RWB') : y < 62 ? (l ? 'LM' : 'RM') : (l ? 'LW' : 'RW');
+  if (y < 31) return x < 42 ? 'LCB' : x > 58 ? 'RCB' : 'CB'; if (y < 43) return x < 42 ? 'LDM' : x > 58 ? 'RDM' : 'DM'; if (y < 58) return x < 40 ? 'LCM' : x > 60 ? 'RCM' : 'CM'; if (y < 74) return x < 35 ? 'LAM' : x > 65 ? 'RAM' : 'AM';
+  return x < 44 ? 'LST' : x > 56 ? 'RST' : 'ST';
+}
+const codeFor = (x, y) => (typeof tactics.slotFromXY === 'function' ? tactics.slotFromXY(x, y) : localSlotFromXY(x, y));
+/** Make the tactic a free 'Custom' one and move slot i. */
+function moveSlot(t, i, x, y) {
+  if (typeof tactics.setSlotXY === 'function') { tactics.setSlotXY(t, i, x, y); return; }
+  if (t.formation !== 'Custom') { t.slots.forEach((s, k) => { const [px, py] = xyOf(t, k); s.x = px; s.y = py; }); t.formation = 'Custom'; }
+  const s = t.slots[i]; s.x = x; s.y = y; const pos = codeFor(x, y);
+  if (pos !== s.pos) { s.pos = pos; const rs = rolesForSlot(pos); if (rs.length && !rs.some(r => r.id === s.role)) { s.role = rs[0].id; s.duty = rs[0].duties?.includes('Su') ? 'Su' : rs[0].duties?.[0]; } }
+}
+const grpOf = pos => posGroup(pos);
 
 function errs(t) {
   const e = safe(tactics.validateTactic, [S.G, S.G.userClubId, t], []);
@@ -30,45 +57,111 @@ export function tacticsScreen() {
   if (!c) return empty('You have no club.');
   const t = getTactic();
   const forms = formationList();
-  if (!t || !forms.length) return h('div', null, pageTitle('Tactics'), h('div', { class: 'warn' }, 'The tactics engine is not available yet (no formations returned). Once it is wired, formation, roles and instructions will appear here.'));
-  const f = formationByName(t.formation) || forms[0];
+  if (!t || !t.slots) return h('div', null, pageTitle('Tactics'), h('div', { class: 'warn' }, 'The tactics engine is not available yet (no formations returned).'));
   const root = h('div', { id: 'tactics' });
-  root.appendChild(pageTitle('Tactics',
-    h('button', { class: 'btn sm', id: 'btn-formation', onclick: () => formationSheet(t, forms) }, t.formation + ' ▾'),
-    h('button', { class: 'btn sm', id: 'btn-preset', onclick: () => presetSheet(t) }, 'Presets')));
-  root.appendChild(h('div', { class: 'row sp', style: { margin: '-4px 2px 10px' } }, h('span', { class: 'sm mu' }, 'Style: ', h('b', { style: { color: 'var(--tx)' } }, describe(t))),
+  const dl = C.delegation();
+  if (dl.matches) root.appendChild(h('div', { class: 'warn', id: 'deleg-note' }, 'Your assistant manager picks the team and tactic for matches (delegated). Edits here only apply if you take over a match. Change in Staff.'));
+  root.appendChild(h('div', { class: 'row sp pad', style: { marginTop: '8px' } },
+    h('span', { class: 'row', style: { gap: '6px' } }, h('button', { class: 'btn sm', id: 'btn-formation', onclick: () => formationSheet(t, forms) }, t.formation + ' ▾'), h('button', { class: 'btn sm', id: 'btn-preset', onclick: () => presetSheet(t) }, 'Style presets')),
     h('button', { class: 'btn sm', id: 'btn-auto', onclick: () => { const r = safe(tactics.autoPickLineup, [G, c.id, t, { rotate: false, date: G.date }], null); if (r && r.lineup && r !== t) c.tactic = Object.assign(t, r); toast('Best XI picked'); rerender(); } }, 'Auto-pick XI')));
-  const ee = errs(t);
-  ee.forEach(e => root.appendChild(h('div', { class: 'warn err' }, e)));
+  const shape = typeof tactics.shapeLabel === 'function' ? safe(tactics.shapeLabel, [t], '') : '';
+  root.appendChild(h('div', { class: 'xs mu pad', style: { margin: '4px 0 0' } }, 'Style: ', h('b', { class: 'tx2' }, describe(t)), shape ? h('span', null, ' · shape ', h('b', { class: 'tx2', id: 'shape-label' }, shape)) : null));
+  errs(t).forEach(e => root.appendChild(h('div', { class: 'warn err' }, e)));
   const nf = nextFixtureOf(c.id);
-  // pitch
-  const ys = f.slots.map(s => s.y), ymin = Math.min(...ys), yspan = Math.max(1, Math.max(...ys) - ymin), y0 = 12, y1 = 84;
-  const pitch = h('div', { class: 'pitch', id: 'pitch' }, h('div', { class: 'box t' }), h('div', { class: 'box bt' }));
-  f.slots.forEach((fs, i) => {
-    const slot = t.slots?.[i] || { pos: fs.pos }; const p = G.players[t.lineup[i]];
+  // ---- free pitch ----
+  const pitch = h('div', { class: 'pitch', id: 'pitch' }, h('div', { class: 'grid' }), ['half', 'circ', 'boxa', 'boxb', 'sixa', 'sixb'].map(k => h('div', { class: 'ln ' + k })));
+  const pw = h('div', { class: 'pitchwrap' }, pitch);
+  const tokens = [];
+  t.slots.forEach((slot, i) => {
+    const [x, y] = xyOf(t, i); const p = G.players[t.lineup[i]];
     const bad = !p || !!unavailable(p, nf);
     const r = slotRating(p, slot);
-    pitch.appendChild(h('div', { class: 'pslot' + (bad ? ' bad' : ''), 'data-slot': i, style: { left: Math.max(9, Math.min(91, fs.x)) + '%', top: (y0 + (fs.y - ymin) / yspan * (y1 - y0)) + '%' }, onclick: () => slotSheet(t, i) },
-      h('div', { class: 'dot rt ' + (r == null ? 'z' : r >= 85 ? 'e' : r >= 75 ? 'h' : r >= 65 ? 'g' : r >= 55 ? 'm' : 'l') }, r ?? '?'),
+    const tok = h('div', { class: 'pslot' + (bad ? ' bad' : '') + (ts.sel === i ? ' sel' : ''), 'data-slot': i, 'data-pos': slot.pos, 'data-pid': p ? p.id : '', style: { left: clampN(x, 4, 96) + '%', top: clampN(100 - y, 5, 90) + '%' } },
+      h('div', { class: 'dot ' + grpOf(slot.pos), style: { color: r == null ? '#8b95a7' : r >= 85 ? '#4ade80' : r >= 75 ? '#a3e635' : r >= 65 ? '#facc15' : r >= 55 ? '#fb923c' : '#f87171' } }, r ?? '?'),
       h('div', { class: 'nm' }, p ? short(p) : 'Empty'),
-      h('div', { class: 'rl' }, `${slot.pos} ${roleShort(slot.role)}${slot.duty ? '·' + slot.duty : ''}`)));
+      h('div', { class: 'rl' }, `${slot.pos} ${roleShort(slot.role)}${slot.duty ? '·' + slot.duty : ''}`));
+    tokens.push(tok); pitch.appendChild(tok);
   });
-  root.appendChild(pitch);
-  root.appendChild(h('div', { class: 'xs mu', style: { margin: '6px 2px 12px' } }, 'Tap a player to change player, role and duty. Number = rating in that slot and role.'));
-  root.appendChild(seg([['bench', 'Bench'], ['ip', 'In possession'], ['oop', 'Out of poss.'], ['sp', 'Set pieces']], ts.tab, v => { ts.tab = v; rerender(); }));
-  const body = h('div', { style: { marginTop: '12px' } });
-  if (ts.tab === 'bench') body.appendChild(benchCard(t));
-  else if (ts.tab === 'ip') body.appendChild(ipCard(t));
-  else if (ts.tab === 'oop') body.appendChild(oopCard(t));
-  else body.appendChild(setPieceCard(t));
+  root.appendChild(pw);
+  root.appendChild(h('div', { class: 'xs mu pad', style: { margin: '2px 0 4px' } }, 'Drag players anywhere to build your own shape. Tap for role and player. Drop on another player or a bench chip to swap.'));
+  // ---- bench strip ----
+  const bench = h('div', { class: 'bench', id: 'bench' });
+  t.bench.forEach((id, k) => { const p = G.players[id]; if (!p) return; const un = unavailable(p, nf);
+    bench.appendChild(h('div', { class: 'bchip' + (un ? ' un' : ''), 'data-bench': id }, posBadge(p.pos), h('div', { class: 'nm' }, short(p)), rt(ovrOf(p)))); });
+  if (t.bench.length < 9) bench.appendChild(h('button', { class: 'bchip', id: 'btn-add-bench', style: { justifyContent: 'center', color: 'var(--ac)', fontSize: '18px' }, onclick: () => addBench(t) }, '+'));
+  root.appendChild(h('div', { class: 'sec', style: { marginTop: '4px', marginBottom: '0' } }, h('span', null, `Bench (${t.bench.length}/9)`)));
+  root.appendChild(bench);
+  bindDrags(t, pitch, tokens, bench);
+  // ---- tabs ----
+  root.appendChild(h('div', { class: 'pad', style: { marginTop: '6px' } }, seg([['ip', 'In possession'], ['oop', 'Out of poss.'], ['sp', 'Set pieces']], ts.tab === 'bench' ? 'ip' : ts.tab, v => { ts.tab = v; rerender(); })));
+  const body = h('div', { style: { marginTop: '4px' } });
+  if (ts.tab === 'oop') body.appendChild(oopCard(t)); else if (ts.tab === 'sp') body.appendChild(setPieceCard(t)); else body.appendChild(ipCard(t));
   root.appendChild(body);
   return root;
+}
+
+/** Pointer-driven drag & drop for pitch tokens and bench chips. */
+function bindDrags(t, pitch, tokens, bench) {
+  const G = S.G;
+  const pct = e => { const r = pitch.getBoundingClientRect(); return [clampN((e.clientX - r.left) / r.width * 100, 0, 100), clampN((e.clientY - r.top) / r.height * 100, 0, 100)]; };
+  tokens.forEach((tok, i) => {
+    let st = null;
+    tok.addEventListener('pointerdown', e => { if (e.button > 0) return; try { tok.setPointerCapture(e.pointerId); } catch {} st = { x: e.clientX, y: e.clientY, moved: false, id: e.pointerId, near: -1 }; });
+    tok.addEventListener('pointermove', e => {
+      if (!st || e.pointerId !== st.id) return;
+      if (!st.moved && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 7) { st.moved = true; tok.classList.add('drag'); pitch.classList.add('dragging'); }
+      if (!st.moved) return;
+      const [px, py] = pct(e); const sx = clampN(snap(px), 3, 97), sy = clampN(snap(py), 3, 97);
+      tok.style.left = sx + '%'; tok.style.top = sy + '%';
+      // highlight a token we would swap with
+      let near = -1; tokens.forEach((o, k) => { if (k === i) return; const ox = parseFloat(o.style.left), oy = parseFloat(o.style.top); if (Math.hypot(ox - sx, (oy - sy) * 1.15) < 7) near = k; });
+      if (near !== st.near) { if (st.near >= 0) tokens[st.near].classList.remove('target'); if (near >= 0) tokens[near].classList.add('target'); st.near = near; }
+      const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.bchip[data-bench]');
+      bench.querySelectorAll('.bchip').forEach(b => b.classList.toggle('target', b === over));
+    });
+    const end = e => {
+      if (!st || e.pointerId !== st.id) return;
+      const s0 = st; st = null; tok.classList.remove('drag'); pitch.classList.remove('dragging');
+      if (e.type === 'pointercancel') { rerender(); return; }
+      if (!s0.moved) { ts.sel = i; slotSheet(t, i); return; }
+      const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.bchip[data-bench]');
+      if (over) { assign(t, i, +over.dataset.bench); rerender(); return; }
+      if (s0.near >= 0) { const a = t.lineup[i]; t.lineup[i] = t.lineup[s0.near]; t.lineup[s0.near] = a; rerender(); return; }
+      const [px, py] = pct(e); const x = clampN(snap(px), 3, 97), y = clampN(snap(100 - py), 3, 97);
+      moveSlot(t, i, x, y); rerender();
+    };
+    tok.addEventListener('pointerup', end); tok.addEventListener('pointercancel', end);
+  });
+  bench.querySelectorAll('.bchip[data-bench]').forEach(chip => {
+    let st = null, ghost = null;
+    chip.addEventListener('pointerdown', e => { if (e.button > 0) return; st = { x: e.clientX, y: e.clientY, moved: false, id: e.pointerId, t0: Date.now() }; });
+    const mv = e => {
+      if (!st || e.pointerId !== st.id) return;
+      if (!st.moved && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 9 && Math.abs(e.clientY - st.y) > Math.abs(e.clientX - st.x) * 0.6) { st.moved = true; try { chip.setPointerCapture(e.pointerId); } catch {} const p = G.players[+chip.dataset.bench]; ghost = h('div', { class: 'ghost-d' }, p ? short(p).slice(0, 5) : ''); document.body.appendChild(ghost); pitch.classList.add('dragging'); }
+      if (st.moved && ghost) { ghost.style.left = e.clientX + 'px'; ghost.style.top = e.clientY + 'px'; tokens.forEach(o => o.classList.remove('target')); const over = elUnder(e, tokens); if (over) over.classList.add('target'); }
+    };
+    const up = e => {
+      if (!st || e.pointerId !== st.id) return;
+      const s0 = st; st = null; pitch.classList.remove('dragging'); if (ghost) { ghost.remove(); ghost = null; }
+      tokens.forEach(o => o.classList.remove('target'));
+      if (!s0.moved) { const pid = +chip.dataset.bench; confirmSheet('Remove from bench?', (G.players[pid]?.name || '') + ' will leave the bench.', 'Remove', () => { t.bench = t.bench.filter(x => x !== pid); rerender(); }); return; }
+      if (e.type === 'pointercancel') return;
+      const tok = elUnder(e, tokens); if (tok) { assign(t, +tok.dataset.slot, +chip.dataset.bench); rerender(); }
+    };
+    chip.addEventListener('pointermove', mv); chip.addEventListener('pointerup', up); chip.addEventListener('pointercancel', up);
+  });
+}
+function elUnder(e, tokens) {
+  // nearest pitch token within a generous radius of the pointer (the ghost does not capture pointer events)
+  let best = null, bd = 30;
+  tokens.forEach(o => { const r = o.getBoundingClientRect(); const d = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + 14)); if (d < bd) { bd = d; best = o; } });
+  return best;
 }
 
 // ---- formation / preset ----
 function formationSheet(t, forms) {
   sheet('Formation', (b, close) => {
-    b.appendChild(h('div', { class: 'chips' }, forms.map(f => h('button', { class: 'chip' + (f.name === t.formation ? ' on' : ''), style: { minHeight: '44px', minWidth: '84px', justifyContent: 'center' }, onclick: () => {
+    b.appendChild(h('div', { class: 'chips' }, forms.map(f => h('button', { class: 'chip' + (f.name === t.formation ? ' on' : ''), style: { minWidth: '84px', justifyContent: 'center' }, onclick: () => {
       const G = S.G, c = userClub();
       const nt = safe(tactics.defaultTactic, [G, c.id, f.name], null);
       if (!nt) { toast('Could not build that formation'); return; }

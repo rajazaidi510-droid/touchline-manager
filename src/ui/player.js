@@ -5,6 +5,9 @@ import { ratings, roles, contracts, retraining, transfers, valuation, safe, role
 import { fmtMoney, clamp } from '../core/util.js';
 import { fmt, fmtShort, diffDays, addDays } from '../core/date.js';
 import { arrow, fitCls } from './squad.js';
+import { openBid, delegateSheet } from './negotiate.js';
+import { trainingPanel } from './training.js';
+import { posBadge } from './dom.js';
 
 const FMAP = { GK: [50, 90], CB: [50, 74], LB: [12, 72], RB: [88, 72], LWB: [12, 57], RWB: [88, 57], CDM: [50, 60], CM: [50, 46], LM: [12, 42], RM: [88, 42], CAM: [50, 31], LW: [14, 20], RW: [86, 20], ST: [50, 9] };
 const POS_SLOT = { GK: 'GK', CB: 'CB', LB: 'LB', RB: 'RB', LWB: 'LWB', RWB: 'RWB', CDM: 'DM', CM: 'CM', LM: 'LM', RM: 'RM', CAM: 'AM', LW: 'LW', RW: 'RW', ST: 'ST' };
@@ -35,16 +38,16 @@ export function playerScreen(id) {
   root.appendChild(h('div', { class: 'card' },
     h('div', { class: 'ph' }, rt(o, true),
       h('div', { class: 'grow' }, h('div', { class: 'nm' }, p.name),
-        h('div', { class: 'sm mu' }, `${p.pos}${(p.alt || []).length ? ' · ' + p.alt.join(', ') : ''} · ${ageOf(p)} yrs · ${nationName(p.natId)}`),
-        h('div', { class: 'sm', onclick: () => p.clubId != null && go('/club/' + p.clubId), style: { color: 'var(--ac2)' } }, p.clubId != null ? clubName(p.clubId) : 'Free agent', p.loan ? ` (loan from ${clubName(p.loan.fromClubId)})` : '')),
+        h('div', { class: 'sm mu' }, posBadge(p.pos), `${(p.alt || []).length ? ' ' + p.alt.join(', ') : ''} · ${ageOf(p)} yrs · ${nationName(p.natId)}`),
+        h('div', { class: 'sm', onclick: () => p.clubId != null && go('/club/' + p.clubId), style: { color: 'var(--ac)' } }, p.clubId != null ? clubName(p.clubId) : 'Free agent', p.loan ? ` (loan from ${clubName(p.loan.fromClubId)})` : '')),
       h('div', { class: 'c' }, h('div', { class: 'xs mu' }, 'Current'), rt(d), ' ', arrow(p.form || 0))),
-    h('div', { class: 'chips', style: { marginTop: '10px' } },
+    h('div', { class: 'chips', style: { margin: '8px 0' } },
       inj ? pill(`Injured: ${p.injury.type || ''} until ${p.injury.until}`, 'r') : null,
       p.retrain ? pill(`Retraining → ${p.retrain.pos}`, 'o') : null,
       p.listed || G.market.listed.includes(p.id) ? pill('Transfer listed', 'y') : null,
       G.market.shortlist.includes(p.id) ? pill('Shortlisted', 'b') : null,
       (p.traits || []).slice(0, 4).map(t => pill(t))),
-    h('div', { class: 'kv', style: { marginTop: '12px' } },
+    h('div', { class: 'kv', style: { marginTop: '6px' } },
       kv('Value', fmtMoney(p.value || 0)), kv('Wage', p.contract ? fmtMoney(p.contract.wage) + '/wk' : '-'),
       kv('Contract', p.contract ? 'until ' + p.contract.until : 'None'), kv('Foot', (p.foot === 'L' ? 'Left' : 'Right') + ` · WF ${'★'.repeat(p.wf || 1)}`),
       kv('Skill moves', '★'.repeat(p.sm || 1)), kv('Fitness', h('span', { class: fitCls(p.fitness) }, Math.round(p.fitness) + '%')), kv('Sharpness', Math.round(p.sharpness) + '%'),
@@ -65,10 +68,9 @@ export function playerScreen(id) {
   // attributes
   const grp = ratings.ATTR_GROUPS, lab = ratings.ATTR_LABELS;
   const gks = p.pos === 'GK';
-  for (const [g, keys] of Object.entries(grp)) {
-    if (g === 'Goalkeeping' && !gks) continue;
-    root.appendChild(card(g, keys.map(k => { const v = p.attrs[k] || 0; return h('div', { class: 'attr' }, h('span', { class: 'n' }, lab[k] || k), h('span', { class: 'v', style: { color: attrColor(v) } }, v), bar(v, 99, v < 45 ? 'd' : v < 65 ? 'w' : '')); })));
-  }
+  root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Attributes'), h('div', { class: 'atts' }, Object.entries(grp).filter(([g]) => g !== 'Goalkeeping' || gks).map(([g, keys]) => h('div', { class: 'ag' }, h('h4', null, g),
+    keys.map(k => { const v = p.attrs[k] || 0; return h('div', { class: 'ar' }, h('span', null, lab[k] || k, p.training?.attrs?.includes(k) ? h('span', { class: 'pur' }, ' ◆') : null), h('b', { style: { color: attrColor(v) } }, v)); }))))));
+  if (own) root.appendChild(trainingPanel(p));
   // stats
   const s = p.season || {};
   root.appendChild(card('Season stats', h('div', { class: 'kv' },
@@ -80,7 +82,7 @@ export function playerScreen(id) {
   return root;
 }
 const kv = (k, v) => h('div', null, h('span', null, k), h('b', null, v));
-const attrColor = v => (v >= 85 ? '#3ee08a' : v >= 70 ? '#8be34a' : v >= 55 ? '#d8e04a' : v >= 40 ? '#f2a93b' : '#ef6a5a');
+const attrColor = v => (v >= 85 ? '#4ade80' : v >= 70 ? '#a3e635' : v >= 55 ? '#facc15' : v >= 40 ? '#fb923c' : '#f87171');
 
 function roleSuitability(p) {
   const slot = POS_SLOT[p.pos] || p.pos; const out = [];
@@ -94,9 +96,10 @@ function roleSuitability(p) {
 
 function actionsCard(p, own) {
   const G = S.G, c = userClub(); const btns = [];
-  const act = (label, fn, cls = '') => btns.push(h('button', { class: 'btn ' + cls, onclick: fn }, label));
+  const act = (label, fn, cls = '', id) => btns.push(h('button', { class: 'lnk ' + cls, id, onclick: fn }, label));
   if (own) {
-    act('Renew contract', () => renewSheet(p), 'pri');
+    act('Renew contract', () => go('/renew/' + p.id), '', 'act-renew');
+    act('Training focus', () => go('/training/' + p.id), '', 'act-training');
     act('Retrain position', () => retrainSheet(p), '');
     const listed = p.listed || G.market.listed.includes(p.id);
     act(listed ? 'Remove from list' : 'Transfer list', () => { toggleList(p, 'listed'); }, '');
@@ -104,14 +107,15 @@ function actionsCard(p, own) {
     act(ll ? 'Remove loan list' : 'Loan list', () => { toggleList(p, 'loan'); }, '');
     act('Release', () => releaseSheet(p), 'dn');
   } else if (c) {
-    if (p.clubId != null && !p.loan) act('Make offer', () => offerSheet(p, 'transfer'), 'pri');
-    else if (p.clubId == null) act('Sign free agent', () => offerSheet(p, 'free'), 'pri');
+    if (p.clubId != null && !p.loan) act('Make offer', () => openBid(p.id), 'pur', 'act-offer');
+    else if (p.clubId == null) act('Sign free agent', () => offerSheet(p, 'free'), 'pur', 'act-offer');
+    if (p.clubId != null && !p.loan) act('Delegate to DoF', () => delegateSheet(p), '', 'act-delegate');
     if (p.clubId != null) act('Loan offer', () => offerSheet(p, 'loan'), '');
     const sl = G.market.shortlist.includes(p.id);
     act(sl ? 'Remove shortlist' : 'Shortlist', () => { if (safe(transfers.toggleShortlist, [G, p.id], undefined) === undefined) { if (sl) G.market.shortlist = G.market.shortlist.filter(x => x !== p.id); else G.market.shortlist.push(p.id); } rerender(); }, '');
   }
   if (!btns.length) return null;
-  return h('div', { class: 'card' }, h('div', { class: 'chips' }, btns));
+  return h('div', { class: 'acts', id: 'player-actions' }, btns);
 }
 
 function toggleList(p, which) {

@@ -1,5 +1,7 @@
 // Transfers: search, shortlist, offers, window status.
-import { h, card, pill, rt, empty, pageTitle, seg, chips, sheet, toast, bar } from './dom.js';
+import { h, card, pill, rt, empty, pageTitle, seg, chips, sheet, toast, bar, posBadge } from './dom.js';
+import * as C from './compat.js';
+import { bidLines } from './negotiate.js';
 import { S, go, club, clubName, userClub, ovrOf, ageOf, rerender, POS_ORDER } from './ctx.js';
 import { transfers, safe, searchLocal } from './api.js';
 import * as calendar from '../world/calendar.js';
@@ -18,21 +20,22 @@ export function windowStatus(date = S.G.date) {
   while (n < 400 && isOpen(d) === open) { d = addDays(d, 1); n++; }
   return open ? { open, left: n, closes: d } : { open, left: n, opens: d };
 }
+const money = v => fmtMoney(Math.round(v || 0));
 const wageUsed = c => c.playerIds.reduce((s, id) => s + (S.G.players[id]?.contract?.wage || 0), 0);
 
 export function transfersScreen(tab) {
   const G = S.G, c = userClub();
   if (tab) ts.tab = tab;
   const w = windowStatus();
-  const root = h('div', null, pageTitle('Transfers'));
+  const root = h('div', null);
   root.appendChild(h('div', { class: 'card' }, h('div', { class: 'row sp' }, h('span', { class: 'pill ' + (w.open ? 'g' : 'r') }, w.open ? `Window open · ${w.left} days left` : `Window closed · opens in ${w.left} days`),
     c ? h('span', { class: 'sm mu' }, `Budget ${fmtMoney(c.transferBudget)}`) : null),
     c ? h('div', { class: 'row sp sm', style: { marginTop: '6px' } }, h('span', { class: 'mu' }, 'Wages'), h('span', null, `${fmtMoney(wageUsed(c))} / ${fmtMoney(c.wageBudget)} per week`)) : null,
     c ? bar(wageUsed(c), c.wageBudget, wageUsed(c) > c.wageBudget ? 'd' : '') : null));
   if (!c) { root.appendChild(h('div', { class: 'warn' }, 'You need a club to make transfers. You can still browse players.')); }
-  const pend = (G.market.offers || []).filter(o => o && o.status === 'pending').length;
-  root.appendChild(seg([['search', 'Search'], ['shortlist', 'Shortlist'], ['offers', 'Offers' + (pend ? ` (${pend})` : '')]], ts.tab, v => { ts.tab = v; go('/transfers/' + v); }));
-  const body = h('div', { style: { marginTop: '12px' } });
+  const pend = (G.market.offers || []).filter(o => o && !['completed', 'rejected_club', 'rejected_player', 'withdrawn', 'expired', 'failed'].includes(o.status)).length;
+  root.appendChild(h('div', { class: 'pad', style: { marginTop: '8px' } }, seg([['search', 'Search'], ['shortlist', 'Shortlist'], ['offers', 'Offers' + (pend ? ` (${pend})` : '')]], ts.tab, v => { ts.tab = v; go('/transfers/' + v); })));
+  const body = h('div', { style: { marginTop: '4px' } });
   if (ts.tab === 'search') body.appendChild(searchView());
   else if (ts.tab === 'shortlist') body.appendChild(shortlistView());
   else body.appendChild(offersView());
@@ -60,9 +63,9 @@ function searchView() {
   const inp = h('input', { type: 'search', id: 'inp-search', placeholder: 'Search by name…', value: f.text });
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') { f.text = inp.value; runSearch(); rerender(); } });
   const root = h('div', null,
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, inp), h('button', { class: 'btn pri', id: 'btn-search', onclick: () => { f.text = inp.value; runSearch(); rerender(); } }, 'Go'), h('button', { class: 'btn', id: 'btn-filters', onclick: () => filterSheet() }, 'Filters')),
-    h('div', { class: 'scrollx', style: { marginTop: '8px' } }, chips([['', 'All'], ['GK', 'GK'], ['DEF', 'DEF'], ['MID', 'MID'], ['ATT', 'ATT']], f.group, v => { f.group = v; f.pos = ''; runSearch(); rerender(); })),
-    h('div', { class: 'row sp sm', style: { margin: '4px 2px' } }, h('span', { class: 'mu' }, `${ts.results.total.toLocaleString('en-GB')} players`),
+    h('div', { class: 'row pad', style: { marginTop: '4px' } }, h('div', { class: 'grow' }, inp), h('button', { class: 'btn pri', id: 'btn-search', onclick: () => { f.text = inp.value; runSearch(); rerender(); } }, 'Go'), h('button', { class: 'btn', id: 'btn-filters', onclick: () => filterSheet() }, 'Filters')),
+    h('div', { class: 'scrollx' }, chips([['', 'All'], ['GK', 'GK'], ['DEF', 'DEF'], ['MID', 'MID'], ['ATT', 'ATT']], f.group, v => { f.group = v; f.pos = ''; runSearch(); rerender(); })),
+    h('div', { class: 'row sp sm pad' }, h('span', { class: 'mu' }, `${ts.results.total.toLocaleString('en-GB')} players`),
       h('span', { class: 'row' }, h('span', { class: 'mu' }, 'Sort'), chips([['ovr', 'OVR'], ['value', 'Value'], ['age', 'Age'], ['pot', 'Pot']], ts.sort, v => { ts.sort = v; runSearch(); rerender(); }))));
   const slice = ts.results.ids.map(id => G.players[id]).filter(Boolean);
   const pages = ts.results.pages;
@@ -72,7 +75,7 @@ function searchView() {
 }
 export function playerRow(p, extra) {
   return h('div', { class: 'item chev', 'data-pid': p.id, onclick: () => go('/player/' + p.id) },
-    h('span', { class: 'pill pos' }, p.pos),
+    posBadge(p.pos),
     h('div', { class: 'grow' }, h('div', { class: 't ell' }, p.name), h('div', { class: 's ell' }, `${ageOf(p)}y · ${p.clubId != null ? clubName(p.clubId) : 'Free agent'} · ${fmtMoney(p.value || 0)}${p.contract ? ' · ' + p.contract.until.slice(0, 4) : ''}`)),
     rt(ovrOf(p)), extra || null);
 }
@@ -102,49 +105,29 @@ function shortlistView() {
 }
 
 // ---------- offers ----------
-const ST = { pending_club: 'Awaiting club reply', club_counter: 'Club counter-offer', pending_player: 'Player considering', player_counter: 'Player wants more', pending_user: 'Needs your decision', pending_ai: 'Awaiting their reply', completed: 'Completed', rejected_club: 'Rejected', rejected_player: 'Player refused', withdrawn: 'Withdrawn', expired: 'Expired', failed: 'Failed' };
+const ST = { pending_club: 'Awaiting club', club_counter: 'Club counter', club_accepted: 'Fee agreed: contract', pending_player: 'Player considering', player_counter: 'Player wants more', pending_user: 'Needs your decision', pending_ai: 'Awaiting their reply', completed: 'Completed', rejected_club: 'Rejected', rejected_player: 'Player refused', withdrawn: 'Withdrawn', expired: 'Expired', failed: 'Failed' };
 const stCls = st => (st === 'completed' ? 'g' : /rejected|failed|expired|withdrawn/.test(st) ? 'r' : 'o');
-const RESP = { window_closed: 'Transfer window is closed', budget: 'Over your transfer budget', squad_too_small: 'Your squad would be too small', negotiation_over: 'Negotiations are over', player_gone: 'Player has left', no_fee: 'Enter a fee' };
-function respond(o, action, fee, terms) {
-  const G = S.G;
-  const r = safe(transfers.respondToOffer, [G, o.id, action, fee, terms], null);
-  if (r === null) toast('Transfer module not available'); else if (r.ok === false) toast(RESP[r.reason] || String(r.reason || 'Could not complete').replace(/_/g, ' '));
-  else toast(action === 'accept' ? (r.status === 'completed' ? 'Deal done!' : 'Accepted') : action === 'reject' ? 'Done' : 'Counter sent');
-  updateChrome(); rerender();
-}
 function offersView() {
   const G = S.G, c = userClub();
-  const all = safe(transfers.listOffers, [G], null) || (G.market.offers || []).map(o => ({ ...o, active: o.status === 'pending' }));
+  const all = C.offerList(G);
   const act = o => o.active !== false;
-  const incoming = all.filter(o => o.direction === 'in' && act(o)), outgoing = all.filter(o => o.direction !== 'in' && act(o));
+  const incoming = all.filter(o => (o.direction === 'in') && act(o)), outgoing = all.filter(o => o.direction !== 'in' && act(o));
   const done = all.filter(o => !act(o)).slice(-6).reverse();
   const root = h('div', null);
-  root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Bids for your players')),
-    incoming.length ? h('div', { class: 'list' }, incoming.map(o => { const p = G.players[o.playerId]; if (!p) return null;
-      return h('div', { class: 'item', style: { flexWrap: 'wrap' }, 'data-offer': o.id },
-        h('div', { class: 'grow', onclick: () => go('/player/' + p.id) }, h('div', { class: 't' }, p.name), h('div', { class: 's' }, `${clubName(o.buyerId)} · ${o.type === 'loan' ? 'Loan' : 'Fee'} ${fmtMoney(o.fee || 0)} · Value ${fmtMoney(p.value || 0)}${o.counterFee ? ' · your counter ' + fmtMoney(o.counterFee) : ''}`)), pill(ST[o.status] || o.status, stCls(o.status)),
-        o.status === 'pending_user' ? h('div', { class: 'row', style: { width: '100%' } },
-          h('button', { class: 'btn sm pri grow', onclick: () => respond(o, 'accept') }, 'Accept'), h('button', { class: 'btn sm grow', onclick: () => counterSheet(o, p) }, 'Counter'), h('button', { class: 'btn sm dn grow', onclick: () => respond(o, 'reject') }, 'Reject')) : null); })) : empty('No bids right now')));
-  root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Your offers')),
-    outgoing.length ? h('div', { class: 'list' }, outgoing.map(o => { const p = G.players[o.playerId]; if (!p) return null;
-      return h('div', { class: 'item', style: { flexWrap: 'wrap' }, 'data-offer': o.id }, h('div', { class: 'grow', onclick: () => go('/player/' + p.id) }, h('div', { class: 't' }, p.name), h('div', { class: 's' }, `${clubName(p.clubId)} · ${fmtMoney(o.fee || 0)}${o.type === 'loan' ? ' loan' : ''} · ${o.wage ? fmtMoney(o.wage) + '/wk' : ''}${o.respondOn ? ' · reply by ' + fmtShort(o.respondOn) : ''}`)),
-        pill(ST[o.status] || o.status, stCls(o.status)),
-        o.status === 'club_counter' ? h('div', { style: { width: '100%' } }, h('div', { class: 'sm', style: { margin: '2px 0 6px' } }, `Club asks ${fmtMoney(o.counterFee || 0)}`), h('div', { class: 'row' },
-          h('button', { class: 'btn sm pri grow', onclick: () => respond(o, 'accept') }, 'Accept price'), h('button', { class: 'btn sm grow', onclick: () => counterSheet(o, p, true) }, 'Counter'), h('button', { class: 'btn sm dn grow', onclick: () => respond(o, 'reject') }, 'Walk away')))
-        : o.status === 'player_counter' ? h('div', { style: { width: '100%' } }, h('div', { class: 'sm', style: { margin: '2px 0 6px' } }, `Player wants ${fmtMoney(o.counterWage || 0)}/wk for ${o.counterYears || 3} years`), h('div', { class: 'row' },
-          h('button', { class: 'btn sm pri grow', onclick: () => respond(o, 'accept') }, 'Agree terms'), h('button', { class: 'btn sm dn grow', onclick: () => respond(o, 'reject') }, 'Walk away')))
-        : h('button', { class: 'btn sm dn', onclick: () => respond(o, 'reject') }, 'Withdraw')); })) : empty('You have no active offers')));
-  if (done.length) root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Closed offers')), h('div', { class: 'list' }, done.map(o => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, G.players[o.playerId]?.name || '?'), h('div', { class: 's' }, `${clubName(o.sellerId)} to ${clubName(o.buyerId)} · ${fmtMoney(o.fee || 0)}`)), pill(ST[o.status] || o.status, stCls(o.status)))))));
+  const line = o => { const b = C.bidTotal(o.bid); const parts = bidLines(o.bid).slice(1).map(x => x[1]); return `${money(o.bid.fee)} up-front${parts.length ? ' + ' + parts.join(' + ') : ''}`; void b; };
+  root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Bids for your players'),
+    incoming.length ? h('div', { class: 'list', id: 'incoming-list' }, incoming.map(o => { const p = G.players[o.playerId]; if (!p) return null;
+      return h('div', { class: 'item', 'data-offer': o.id, style: { flexWrap: 'wrap' } },
+        h('div', { class: 'grow', onclick: () => go('/incoming/' + o.id) }, h('div', { class: 't' }, p.name), h('div', { class: 's' }, `${clubName(o.buyerId)} · ${line(o)} · value ${money(p.value || 0)}`)), pill(ST[o.status] || o.status, stCls(o.status)),
+        o.status === 'pending_user' ? h('div', { class: 'row', style: { width: '100%', minHeight: '24px', gap: '14px' } },
+          h('button', { class: 'lnk', onclick: () => go('/incoming/' + o.id) }, 'Review: accept / counter / reject')) : null); })) : empty('No bids right now')));
+  root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Your offers'),
+    outgoing.length ? h('div', { class: 'list', id: 'outgoing-list' }, outgoing.map(o => { const p = G.players[o.playerId]; if (!p) return null;
+      const need = ['club_counter', 'club_accepted', 'player_counter'].includes(o.st);
+      return h('div', { class: 'item chev', 'data-offer': o.id, onclick: () => go('/offer/' + o.id) }, h('div', { class: 'grow' }, h('div', { class: 't' }, p.name), h('div', { class: 's' }, `${clubName(p.clubId)} · ${line(o)}${o.respondOn && o.st === 'pending_club' ? ' · reply ' + fmtShort(o.respondOn) : ''}`)),
+        pill(ST[o.st] || o.st, stCls(o.st))); })) : empty('You have no active offers')));
+  if (done.length) root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Closed offers'), h('div', { class: 'list' }, done.map(o => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, G.players[o.playerId]?.name || '?'), h('div', { class: 's' }, `${clubName(o.sellerId)} to ${clubName(o.buyerId)} · ${money(C.bidTotal(o.bid))}`)), pill(ST[o.st] || o.st, stCls(o.st)))))));
   const hist = (G.market.history || []).filter(t => c && (t.from === c.id || t.to === c.id)).slice(-8).reverse();
-  if (hist.length) root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Recent deals')), h('div', { class: 'list' }, hist.map(t => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, t.name || G.players[t.playerId]?.name || '?'), h('div', { class: 's' }, `${t.from != null ? clubName(t.from) : 'Free'} to ${t.to != null ? clubName(t.to) : 'Free'} · ${t.date || ''}`)), h('b', null, t.fee ? fmtMoney(t.fee) : 'Free'))))));
+  if (hist.length) root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Recent deals'), h('div', { class: 'list' }, hist.map(t => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, t.name || G.players[t.playerId]?.name || '?'), h('div', { class: 's' }, `${t.from != null ? clubName(t.from) : 'Free'} to ${t.to != null ? clubName(t.to) : 'Free'} · ${t.date || ''}`)), h('b', null, t.fee ? fmtMoney(t.fee) : 'Free'))))));
   return root;
-}
-function counterSheet(o, p, ours) {
-  let fee = Math.round(Math.max(o.fee || 0, p.value || 0) * (ours ? 0.95 : 1.25) / 1e5) * 1e5;
-  sheet('Counter offer', (b, close, repaint) => {
-    b.appendChild(h('p', { class: 'sm mu', style: { marginTop: 0 } }, `${ours ? 'Their price' : 'Their bid'}: ${fmtMoney(ours ? o.counterFee || 0 : o.fee || 0)}. Value ${fmtMoney(p.value || 0)}. ${ours ? 'Push too hard and they may walk away.' : 'Asking too much may make them walk away.'}`));
-    b.appendChild(h('div', { class: 'opt' }, h('div', { class: 'lb' }, h('span', null, 'Your price'), h('b', null, fmtMoney(fee)))));
-    b.appendChild(chips([[0.85, '85% value'], [1, '100% value'], [1.25, '125%'], [1.5, '150%'], [2, '200%']], null, m => { fee = Math.round((p.value || 0) * m / 1e5) * 1e5; repaint(); }));
-    b.appendChild(h('button', { class: 'btn pri block', style: { marginTop: '14px' }, onclick: () => { close(); respond(o, 'counter', fee); } }, 'Send counter'));
-  });
 }

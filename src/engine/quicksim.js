@@ -23,9 +23,11 @@ function pickScorer(pool) {
 /** Simulate a fixture with a strength-based Poisson model. Returns { hg, ag, et, pens, winner, scorers:[{playerId, clubId, min, assist}] }. */
 export function simulate(G, fixture) {
   const hs = teamStrength(G, fixture.home), as = teamStrength(G, fixture.away);
-  const d = clamp(hs - as, -22, 22);
+  // real-world upset level: very large gaps count for less, and every team has good and bad days
+  let d = clamp(hs - as, -22, 22); if (Math.abs(d) > 7) d = Math.sign(d) * (7 + 0.5 * (Math.abs(d) - 7));
+  const dayH = Math.exp(R.normal(0, 0.14)), dayA = Math.exp(R.normal(0, 0.14));
   const neutral = fixture.neutral ? 1 : 0;
-  const lh = 1.5 * Math.exp(0.05 * d) * (neutral ? 0.92 : 1), la = 1.14 * Math.exp(-0.05 * d) * (neutral ? 1.08 : 1);
+  const lh = 1.5 * Math.exp(0.05 * d) * (neutral ? 0.92 : 1) * dayH, la = 1.14 * Math.exp(-0.05 * d) * (neutral ? 1.08 : 1) * dayA;
   let hg = R.poisson(lh), ag = R.poisson(la);
   const scorers = [];
   const hp = scorerPool(G, fixture.home), ap = scorerPool(G, fixture.away);

@@ -12,9 +12,9 @@ export function matchesScreen() {
   if (!c) return empty('You have no club.');
   const all = clubFixtures(c.id);
   const up = all.filter(f => !f.result), past = all.filter(f => f.result).reverse();
-  const root = h('div', null, pageTitle('Matches'), seg([['up', `Upcoming (${up.length})`], ['past', `Results (${past.length})`]], ms.tab, v => { ms.tab = v; ms.more = 0; rerender(); }));
+  const root = h('div', null, pageTitle('Matches'), h('div', { class: 'pad' }, seg([['up', `Upcoming (${up.length})`], ['past', `Results (${past.length})`]], ms.tab, v => { ms.tab = v; ms.more = 0; rerender(); })));
   const list = ms.tab === 'up' ? up.slice(0, 20) : past.slice(0, 25 + ms.more);
-  root.appendChild(h('div', { class: 'card flush list', style: { marginTop: '12px' }, id: 'fixture-list' }, list.length ? list.map(f => fixtureRow(f, c.id)) : empty(ms.tab === 'up' ? 'No upcoming fixtures' : 'No matches played yet')));
+  root.appendChild(h('div', { class: 'card flush list', id: 'fixture-list' }, list.length ? list.map(f => fixtureRow(f, c.id)) : empty(ms.tab === 'up' ? 'No upcoming fixtures' : 'No matches played yet')));
   if (ms.tab === 'past' && past.length > 25 + ms.more) root.appendChild(h('button', { class: 'btn block', onclick: () => { ms.more += 25; rerender(); } }, 'Show more'));
   return root;
 }
@@ -60,8 +60,8 @@ export function compScreen(id) {
   if (comp.table || comp.type === 'league') tabs.push(['table', comp.type === 'europe' ? 'League phase' : 'Table']);
   tabs.push(['rounds', comp.type === 'league' ? 'Results' : 'Rounds'], ['scorers', 'Scorers']);
   if (!tabs.find(t => t[0] === st.tab)) st.tab = tabs[0][0];
-  const root = h('div', null, pageTitle(comp.name, comp.winner != null ? pill('Winner: ' + clubName(comp.winner), 'g') : null), seg(tabs, st.tab, v => { st.tab = v; rerender(); }));
-  const body = h('div', { style: { marginTop: '12px' } });
+  const root = h('div', null, pageTitle(comp.name, comp.winner != null ? pill('Winner: ' + clubName(comp.winner), 'g') : null), h('div', { class: 'pad' }, seg(tabs, st.tab, v => { st.tab = v; rerender(); })));
+  const body = h('div', { style: { marginTop: '8px' } });
   if (st.tab === 'table') body.appendChild(tableView(comp));
   else if (st.tab === 'rounds') body.appendChild(roundsView(comp, st));
   else body.appendChild(scorersView(comp));

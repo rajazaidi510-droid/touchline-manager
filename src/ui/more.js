@@ -1,5 +1,5 @@
 // More menu, club view, manager & jobs, save/load, settings.
-import { h, card, pill, crest, rt, empty, pageTitle, sheet, confirmSheet, toast, busy, tick, bar, stars } from './dom.js';
+import { h, card, pill, crest, rt, empty, pageTitle, sheet, confirmSheet, toast, busy, tick, bar, stars, posBadge } from './dom.js';
 import { S, go, club, clubName, userClub, ovrOf, ageOf, rerender, formOf, clubFixtures, nationName } from './ctx.js';
 import { managers, state, safe } from './api.js';
 import { posInLeague, ordinal, EXPECT } from './helpers.js';
@@ -14,9 +14,8 @@ const link = (path, title, sub) => h('div', { class: 'item chev', onclick: () =>
 export function moreScreen() {
   const G = S.G, c = userClub();
   return h('div', null, pageTitle('More'), h('div', { class: 'card flush list' },
-    link('/inbox', 'Inbox', `${G.inbox.filter(m => !m.read).length} unread`), link('/comps', 'Competitions', 'Tables, cups and Europe'),
-    link('/finance', 'Finances & Board', c ? `Balance ${fmtMoney(c.balance)}` : ''), link('/club/' + (c ? c.id : ''), 'Club', c ? c.name : ''),
-    link('/manager', 'Manager', G.managers[G.userManagerId]?.name), link('/jobs', 'Jobs & vacancies', c ? 'Job market' : 'You are unemployed'),
+    link('/calendar', 'Calendar', 'Skip to a date or go on holiday'), link('/staff', 'Staff & delegation', 'Director of Football, coaches, assistant'), link('/training', 'Training', 'Individual attribute focus'),
+    link('/club/' + (c ? c.id : ''), 'Club', c ? c.name : ''), link('/manager', 'Manager', G.managers[G.userManagerId]?.name), link('/jobs', 'Jobs & vacancies', c ? 'Job market' : 'You are unemployed'),
     link('/saves', 'Save / Load', ''), link('/settings', 'Settings', '')));
 }
 
@@ -36,7 +35,7 @@ export function clubScreen(id) {
   if (own) root.appendChild(h('div', { class: 'card' }, h('div', { class: 'row' }, h('button', { class: 'btn grow', onclick: () => go('/squad') }, 'Squad'), h('button', { class: 'btn grow', onclick: () => go('/finance') }, 'Finances'))));
   const recent = clubFixtures(c.id).filter(f => f.result).slice(-5).reverse();
   if (recent.length) root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Recent results')), h('div', { class: 'list' }, recent.map(f => fixtureRow(f, c.id)))));
-  root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Squad')), h('div', { class: 'list' }, ps.slice(0, 40).map(p => h('div', { class: 'item chev', onclick: () => go('/player/' + p.id) }, h('span', { class: 'pill pos' }, p.pos), h('div', { class: 'grow' }, h('div', { class: 't ell' }, p.name), h('div', { class: 's' }, `${ageOf(p)}y · ${fmtMoney(p.value || 0)}`)), rt(ovrOf(p)))))));
+  root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Squad')), h('div', { class: 'list' }, ps.slice(0, 40).map(p => h('div', { class: 'item chev', onclick: () => go('/player/' + p.id) }, posBadge(p.pos), h('div', { class: 'grow' }, h('div', { class: 't ell' }, p.name), h('div', { class: 's' }, `${ageOf(p)}y · ${fmtMoney(p.value || 0)}`)), rt(ovrOf(p)))))));
   return root;
 }
 
