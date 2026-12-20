@@ -41,6 +41,8 @@ let lastHash = null, token = 0, cleanup = null;
 const view = () => document.getElementById('view');
 
 async function render() {
+  if (location.hash !== render.lastHash) document.querySelectorAll('body > .ov').forEach(o => o.remove()); // close open sheets when the route changes
+  render.lastHash = location.hash;
   const myTok = ++token;
   const path = decodeURIComponent((location.hash || '').replace(/^#/, '')) || (S.G ? '/home' : '/start');
   const hashKey = location.hash;
