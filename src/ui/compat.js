@@ -128,11 +128,14 @@ export function clearTraining(G, p) {
 
 // ---------- skip / holiday ----------
 /** Run the calendar forward via the core async APIs. mode: 'skip'|'holiday'. ctl={stop:false}. Returns {reason, days, summary}. */
+let autosaveHook = null;
+/** Register the autosave used for mid-run checkpoints (holiday / skip). */
+export const setCheckpointHook = f => { autosaveHook = f; };
 export async function runForward(G, target, mode, ctl, onProgress) {
   const f = fn(game, mode === 'holiday' ? 'holidayAsync' : 'skipToAsync');
   if (!f) return { reason: 'error', days: 0, summary: null };
   try {
-    const r = await f(G, target, { onProgress: d => onProgress && onProgress(typeof d === 'string' ? d : G.date), shouldStop: () => !!ctl.stop });
+    const r = await f(G, target, { onProgress: d => onProgress && onProgress(typeof d === 'string' ? d : G.date), shouldStop: () => !!ctl.stop, onCheckpoint: () => autosaveHook && autosaveHook() });
     return { reason: r?.reason || 'reached', days: r?.days || 0, summary: r?.summary || null };
   } catch (e) { console.error(e); return { reason: 'error', days: 0, summary: null }; }
 }

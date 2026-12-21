@@ -14,7 +14,7 @@ export function matchesScreen() {
   const up = all.filter(f => !f.result), past = all.filter(f => f.result).reverse();
   const root = h('div', null, pageTitle('Matches'), h('div', { class: 'pad' }, seg([['up', `Upcoming (${up.length})`], ['past', `Results (${past.length})`]], ms.tab, v => { ms.tab = v; ms.more = 0; rerender(); })));
   const list = ms.tab === 'up' ? up.slice(0, 20) : past.slice(0, 25 + ms.more);
-  root.appendChild(h('div', { class: 'card flush list', id: 'fixture-list' }, list.length ? list.map(f => fixtureRow(f, c.id)) : empty(ms.tab === 'up' ? 'No upcoming fixtures' : 'No matches played yet')));
+  root.appendChild(h('div', { class: 'card flush list', id: 'fixture-list' }, list.length ? list.map(f => fixtureRow(f, c.id)) : (ms.tab === 'up' ? empty('No upcoming fixtures', 'The next season is drawn in the summer.', null, null, 'calendar') : empty('No results yet', 'Play your first match and the result will show up here.', null, null, 'ball'))));
   if (ms.tab === 'past' && past.length > 25 + ms.more) root.appendChild(h('button', { class: 'btn block', onclick: () => { ms.more += 25; rerender(); } }, 'Show more'));
   return root;
 }
@@ -71,17 +71,17 @@ export function compScreen(id) {
 
 export function tableView(comp, compact) {
   const G = S.G; const rows = tableRows(comp.id);
-  if (!rows.length) return empty('No table yet');
-  const n = rows.length;
+  if (!rows.length) return empty('No table yet', 'Standings appear once the first round has been played.', null, null, 'trophy');
+  const n = rows.length, played = rows.some(r => (r.p || 0) > 0);
   const used = new Set();
   const tbl = h('table', { class: 't', id: 'league-table' },
     h('thead', null, h('tr', null, ['Club', 'P', 'W', 'D', 'L', 'GD', 'Pts', 'Form'].map(x => h('th', { style: { cursor: 'default' } }, x)))),
-    h('tbody', null, rows.map((r, i) => { const z = zoneOf(comp, i + 1, n); if (z) used.add(z[0] + '|' + z[1]);
+    h('tbody', null, rows.map((r, i) => { const z = played ? zoneOf(comp, i + 1, n) : null; if (z) used.add(z[0] + '|' + z[1]);
       return h('tr', { class: r.clubId === G.userClubId ? 'me' : '', onclick: () => go('/club/' + r.clubId) },
-        h('td', { class: z ? z[0] : '' }, `${i + 1}. ${clubName(r.clubId)}`), h('td', null, r.p), h('td', null, r.w), h('td', null, r.d), h('td', null, r.l), h('td', null, gd(r) > 0 ? '+' + gd(r) : gd(r)), h('td', { class: 'b' }, r.pts),
+        h('td', { class: z ? z[0] : '' }, h('span', { class: 'row', style: { gap: '6px', minHeight: 0 } }, crest(club(r.clubId), 16), `${i + 1}. ${clubName(r.clubId)}`)), h('td', null, r.p), h('td', null, r.w), h('td', null, r.d), h('td', null, r.l), h('td', null, gd(r) > 0 ? '+' + gd(r) : gd(r)), h('td', { class: 'b' }, r.pts),
         h('td', null, h('span', { class: 'chips', style: { gap: '2px', flexWrap: 'nowrap' } }, (r.form || []).slice(-5).map(x => h('span', { class: 'pill ' + ({ W: 'g', D: 'y', L: 'r' }[x] || ''), style: { padding: '1px 5px' } }, x)))));
     })));
-  const legend = h('div', { class: 'chips', style: { padding: '10px 12px' } }, [...used].map(u => { const [c, l] = u.split('|'); return h('span', { class: 'xs' }, h('span', { class: c, style: { display: 'inline-block', width: '4px', height: '12px', marginRight: '5px', verticalAlign: 'middle', boxShadow: 'none', background: { z1: '#4da3ff', z2: '#f5a623', z3: '#2ecc71', z4: '#ff5c5c', z5: '#8be34a' }[c] } }), l); }));
+  const legend = h('div', { class: 'chips', style: { padding: '10px 12px' } }, !played ? h('span', { class: 'xs mu' }, 'Qualification and relegation zones are shown once matches have been played.') : null, [...used].map(u => { const [c, l] = u.split('|'); return h('span', { class: 'xs' }, h('span', { class: c, style: { display: 'inline-block', width: '4px', height: '12px', marginRight: '5px', verticalAlign: 'middle', boxShadow: 'none', background: { z1: '#4da3ff', z2: '#f5a623', z3: '#2ecc71', z4: '#ff5c5c', z5: '#8be34a' }[c] } }), l); }));
   return h('div', { class: 'card flush' }, h('div', { class: 'tw' }, tbl), legend);
 }
 

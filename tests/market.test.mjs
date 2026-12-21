@@ -231,7 +231,7 @@ G.date = '2026-08-01'; M.monthly(G); check('AI sacks manager when board confiden
 const ucid = G.userClubId; M.sack(G, ucid); check('sacking the user frees the club (game.js sees managerId != m0)', G.clubs[ucid].managerId !== 'm0'); G.userClubId = null; G.managers.m0.clubId = null;
 let offers = 0; for (let i = 0; i < 6; i++) { G.date = addDays(G.date, 31); M.monthly(G); } offers = G.inbox.filter(m => m.type === 'job').length;
 check('unemployed user receives job offers', offers > 0, offers + ' offers in 6 months');
-const jm = G.inbox.find(m => m.type === 'job'); const jc = jm.action.ref; const ap = M.applyForJob(G, jc); const low = Object.values(G.clubs).find(c => c.prestige > 90); const ap2 = M.applyForJob(G, low.id);
+const jm = G.inbox.filter(m => m.type === 'job').at(-1); /* newest offer: offers expire after 14 days */ const jc = jm.action.ref; const ap = M.applyForJob(G, jc); const low = Object.values(G.clubs).find(c => c.prestige > 90); const ap2 = M.applyForJob(G, low.id);
 console.log(`  apply to offering club ${G.clubs[jc].name}: ${JSON.stringify(ap)}; to ${low.name}: ${JSON.stringify(ap2)}`);
 check('top clubs reject low-reputation applicants', !ap2.accepted);
 const aj = M.acceptJob(G, jc); check('acceptJob switches user club', aj.ok && G.userClubId === jc && G.clubs[jc].managerId === 'm0' && G.managers.m0.clubId === jc);

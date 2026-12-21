@@ -1,6 +1,6 @@
 // Two-stage transfer negotiation (club fee -> player contract), incoming bids, renewals and DoF delegation.
 import { h, rslider, seg, chips, sheet, toast, empty, pill, posBadge, rt, confirmSheet } from './dom.js';
-import { S, go, club, clubName, userClub, ovrOf, ageOf, rerender, nationName } from './ctx.js';
+import { dY, back, S, go, club, clubName, userClub, ovrOf, ageOf, rerender, nationName } from './ctx.js';
 import { transfers, safe } from './api.js';
 import { fmtMoney, clamp } from '../core/util.js';
 import { fmtShort } from '../core/date.js';
@@ -201,7 +201,7 @@ export function contractScreen(id, mode) {
   const propose = terms => {
     const r = mode === 'renew' ? C.offerRenewal(G, p, terms) : C.proposeContract(G, offer, terms);
     ct.rounds++;
-    if (r.status === 'completed') { toast(mode === 'renew' ? `${p.name} signed until ${p.contract?.until || ''}` : `${p.name} signs!`, 3000); finish(); go(mode === 'renew' ? '/player/' + p.id : '/squad'); return; }
+    if (r.status === 'completed') { toast(mode === 'renew' ? `${p.name} signed until ${dY(p.contract?.until)}` : `${p.name} signs!`, 3000); finish(); go(mode === 'renew' ? '/player/' + p.id : '/squad'); return; }
     if (r.status === 'player_counter' && r.counter) { ct.counter = { ...T, ...r.counter }; ct.msg = { text: `He made a counter-offer (round ${ct.rounds} of 3). ${reasonText(r.reason)}`.replace('Refused', '') }; }
     else if (r.status === 'rejected_player') { ct.counter = null; ct.msg = { cls: 'err', text: reasonText(r.reason || 'He rejected the terms') + ' Talks are over for now.' }; }
     else { ct.counter = null; ct.msg = { text: r.reason ? reasonText(r.reason) : 'Proposal sent. Awaiting his answer.' }; }
@@ -210,7 +210,7 @@ export function contractScreen(id, mode) {
   const acts = [];
   if (ct.counter) acts.push(h('button', { class: 'btn pri', id: 'btn-accept-terms', onclick: () => { Object.assign(T, ct.counter); propose({ ...T }); } }, 'Accept his counter'));
   acts.push(h('button', { class: ct.counter ? 'btn' : 'btn pri', id: 'btn-propose', onclick: () => { ct.counter = null; propose({ ...T }); } }, ct.counter ? 'Propose again' : 'Propose contract'));
-  acts.push(h('button', { class: 'btn dn', onclick: () => { finish(); history.back(); } }, mode === 'renew' ? 'Cancel' : 'Back'));
+  acts.push(h('button', { class: 'btn dn', onclick: () => { finish(); back(mode === 'renew' ? '/squad' : '/transfers'); } }, mode === 'renew' ? 'Cancel' : 'Back'));
   root.appendChild(h('div', { class: 'actbar' }, acts));
   return root;
 }

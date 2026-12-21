@@ -32,7 +32,7 @@ export function adjustOvr(p, delta, kind = 'auto') {
 function declineFor(a, pos) {
   if (pos === 'GK') a -= 3;
   if (a <= 28) return 0;
-  const t = { 29: -0.1, 30: -0.5, 31: -0.9, 32: -1.4, 33: -1.9, 34: -2.4, 35: -3.0 };
+  const t = { 29: -0.08, 30: -0.45, 31: -0.75, 32: -1.2, 33: -1.7, 34: -2.4, 35: -3.0 };
   return t[a] ?? -3.5;
 }
 const GF = { 15: .36, 16: .36, 17: .36, 18: .34, 19: .32, 20: .3, 21: .28, 22: .26, 23: .25, 24: .24, 25: .24, 26: .24 };
@@ -107,11 +107,13 @@ export function monthly(G) {
       const play = a <= 17 ? 0.7 + 0.3 * Math.min(1, share) : 0.5 + 0.65 * Math.min(1, share);
       const tf = 0.32 + 0.85 * hash01("dev", p.id); // personal development trajectory (late bloomers / stallers)
       const mult = tf * play * (1 + clamp((avgR - 6.8) * 0.15, -0.15, 0.2)) * (0.88 + 0.24 * prestige / 100) * (club ? mgrYouth[club.id] : 0.9);
-      mv = gap * (GF[a] ?? 0.3) * mult / 12 * 1.12 + R.normal(0, 0.06 * Math.sqrt(gap));
+      mv = gap * (GF[a] ?? 0.3) * mult / 12 * 1.12 * (1.05 + 0.1 * clamp((p.pot - 72) / 14, 0, 1)) + R.normal(0, 0.06 * Math.sqrt(gap));
       if (p.training) mv *= 1 - TR.growthShare(G, p, mv); // focused training replaces part of the normal growth (no free doubling)
     } else if (a >= 29) {
       const dec = declineFor(a, p.pos);
       mv = dec / 12 * (1.1 - 0.2 * prestige / 100) * (1 - 0.15 * (share - 0.5)) * (p.training ? 0.92 : 1) + R.normal(0, 0.05);
+    } else if (a >= 27 && a <= 28 && p.pot > o) {   // late prime: small continued gains for players with headroom
+      mv = (p.pot - o) * 0.03 * (0.5 + share * 0.5) / 12 * 1.2 + R.normal(0, 0.05);
     } else mv = R.normal(0, 0.04);
     p.dv = (p.dv || 0) + mv;
     if (p.dv >= 1) { const n = Math.floor(p.dv); p.dv -= n; adjustOvr(p, Math.min(n, Math.max(0, p.pot - o + 1))); }
@@ -149,9 +151,8 @@ export function seasonEnd(G) {
     if (a <= 23) {
       if (st.mins >= 1500 && st.avg >= 7.2) p.pot = Math.min(97, p.pot + R.int(0, 3));
       else if (st.mins >= 900 && st.avg >= 6.9) p.pot = Math.min(97, p.pot + R.int(0, 1));
-      else if (st.mins < 200 && a >= 19 && p.clubId != null) p.pot = Math.max(o, p.pot - R.int(0, 2));
     }
-    if (a >= 24) p.pot = Math.max(o, Math.round(o + (p.pot - o) * 0.6));
+    if (a >= 25) p.pot = Math.max(o, Math.round(o + (p.pot - o) * 0.6));
     if (p.pot < o) p.pot = o;
     if (s) { p.season = { apps: 0, starts: 0, mins: 0, goals: 0, assists: 0, cs: 0, yc: 0, rc: 0, ratingSum: 0, motm: 0 }; }
     p.ratings = p.ratings.slice(-3);

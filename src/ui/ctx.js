@@ -1,5 +1,5 @@
 // Shared UI state + navigation helpers.
-import { age as ageOn } from '../core/date.js';
+import { age as ageOn, fmtShort } from '../core/date.js';
 import { dynOvr, ovr } from '../engine/ratings.js';
 
 export const S = { G: null, data: null, saving: false, listeners: [] };
@@ -11,7 +11,13 @@ export const clubName = id => club(id)?.name || (id == null ? 'Free agent' : '#'
 
 export const go = path => { if (location.hash === '#' + path) window.dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = path; };
 export const rerender = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
-export const back = () => history.back();
+/** Go back; falls back to a route when there is no history (fresh load / deep link). */
+export const back = (fallback = '/home') => { if (history.length > 1) history.back(); else go(fallback); };
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** ISO date -> "8 Aug 2026". */
+export const dY = d => (/^\d{4}-\d{2}-\d{2}/.test(d || '') ? `${+d.slice(8, 10)} ${MON[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}` : d || '');
+/** Replace ISO dates inside free text with readable ones. */
+export const niceText = s => String(s == null ? '' : s).replace(/\b(\d{4}-\d{2}-\d{2})\b/g, (m, d) => dY(d));
 
 export const ageOf = p => ageOn(p.born, S.G.date);
 export const ovrOf = p => { try { return ovr(p); } catch { return p.eaOvr || 0; } };
@@ -31,7 +37,7 @@ export function compGroupOf(f) {
 }
 /** Reason a player cannot play (injury/ban) or null. */
 export function unavailable(p, fixture) {
-  if (isInjured(p)) return `Injured (${p.injury.type || 'injury'}, back ${p.injury.until})`;
+  if (isInjured(p)) return `Injured (${p.injury.type || 'injury'}, back ${dY(p.injury.until)})`;
   if (p.bans) {
     const g = compGroupOf(fixture);
     if (g && p.bans[g] > 0) return `Suspended (${p.bans[g]})`;

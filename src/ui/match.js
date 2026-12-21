@@ -9,6 +9,7 @@ import { R } from '../core/rng.js';
 import { fmt } from '../core/date.js';
 import * as C from './compat.js';
 const takeover = new Set();
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const topAvg = (c, n = 11) => { const v = c.playerIds.map(id => S.G.players[id]).filter(p => p && !(p.injury && p.injury.until > S.G.date)).map(ovrOf).sort((a, b) => b - a).slice(0, n); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; };
 
@@ -16,6 +17,7 @@ export function matchDayScreen(fid) {
   const G = S.G, c = userClub(), f = G.fixtures[fid];
   if (!f || !c) return empty('Fixture not found');
   if (f.result) return reportScreen(fid);
+  if (f.home !== c.id && f.away !== c.id) return fixturePreview(f);
   const home = f.home === c.id, opp = club(home ? f.away : f.home);
   const today = f.date === G.date;
   const root = h('div', { id: 'matchday' });
@@ -46,7 +48,8 @@ export function matchDayScreen(fid) {
   const errs = t ? safe(tactics.validateTactic, [G, c.id, t], []) : [];
   (Array.isArray(errs) ? errs : []).forEach(e => warn.push(['err', typeof e === 'string' ? e : e.text || e.message || String(e)]));
   const names = [];
-  if (t) (t.lineup || []).forEach((id, i) => { const p = G.players[id]; if (!p) return; names.push(p); const un = unavailable(p, nf); if (un) warn.push(['err', `${p.name}: ${un}`]); else if (p.fitness < 70) warn.push(['', `${p.name} is tired (${Math.round(p.fitness)}% fit)`]); else if (p.sharpness < 40) warn.push(['', `${p.name} lacks match sharpness (${Math.round(p.sharpness)}%)`]); });
+  if (t) (t.lineup || []).forEach((id, i) => { const p = G.players[id]; if (!p) return; names.push([t.slots?.[i]?.pos || p.pos, p]); const un = unavailable(p, nf); if (un) warn.push(['err', `${p.name}: ${un}`]); else if (p.fitness < 70) warn.push(['', `${p.name} is tired (${Math.round(p.fitness)}% fit)`]); else if (p.sharpness < 40) warn.push(['', `${p.name} lacks match sharpness (${Math.round(p.sharpness)}%)`]); });
+  const hasErr = warn.some(w => w[0] === 'err');
   const dl = C.delegation();
   if (dl.matches && !takeover.has(f.id)) {
     root.appendChild(h('div', { class: 'card', id: 'assistant-card' }, h('h3', null, 'Team selection', h('span', { class: 'pill b' }, 'Delegated')),
@@ -56,13 +59,48 @@ export function matchDayScreen(fid) {
     return root;
   }
   root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Your lineup', h('span', { class: 'pill' }, t ? t.formation : '-')),
-    t ? h('div', { class: 'sm' }, names.map(p => `${p.pos} ${p.name.split(' ').pop()}`).join(' · ')) : empty('No tactic set'),
+    t ? miniPitch(t, nf) : empty('No tactic set', 'Open Tactics to pick a formation and your eleven.', 'Edit Tactics', () => go('/tactics'), 'clipboard'),
+    t ? h('div', { class: 'xs mu', style: { marginTop: '6px' } }, names.map(([sp, p]) => `${sp} ${p.name.split(' ').pop()}`).join(' · ')) : null,
     t ? h('div', { class: 'sm mu', style: { marginTop: '8px' } }, 'Style: ', describe(t)) : null,
     warn.length ? h('div', { style: { marginTop: '10px' } }, warn.map(([k, w]) => h('div', { class: 'warn ' + k }, w))) : h('div', { class: 'sm grn', style: { marginTop: '8px' } }, 'No fitness or availability concerns.')));
   root.appendChild(h('div', { class: 'actbar' },
     h('button', { class: 'btn', id: 'btn-edit-tactics', onclick: () => go('/tactics') }, 'Edit Tactics'),
     warn.some(w => w[0] === 'err') ? h('button', { class: 'btn', onclick: () => { safe(tactics.autoPickLineup, [G, c.id, t, { date: G.date, fillOnly: true, compGroup: compGroupOf(f) }]); rerender(); } }, 'Fix lineup') : null,
-    h('button', { class: 'btn pri', id: 'btn-play', disabled: !today, onclick: () => playIt(f) }, today ? 'Play Match' : 'Not today')));
+    h('button', { class: 'btn pri', id: 'btn-play', disabled: !today || hasErr, onclick: () => playIt(f) }, !today ? 'Not today' : hasErr ? 'Fix lineup first' : 'Play Match')));
+  return root;
+}
+
+/** Little pitch with the eleven and red rings for unavailable players. */
+function miniPitch(t, fx) {
+  const G = S.G; const wrap = h('div', { class: 'mini-pitch', id: 'mini-pitch' });
+  (t.slots || []).forEach((slot, i) => {
+    const p = G.players[t.lineup[i]];
+    let x = slot.x, y = slot.y;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) { try { [x, y] = tactics.slotXY(t, i); } catch { x = 50; y = 50; } }
+    // pitch drawn landscape: own goal on the left, y runs left to right
+    const left = clamp(y, 6, 94), top = clamp(x, 8, 92);
+    const bad = !p || !!unavailable(p, fx);
+    wrap.appendChild(h('div', { class: 'mp' + (bad ? ' bad' : ''), style: { left: left + '%', top: top + '%' }, title: slot.pos }, h('i', null, p ? Math.round(ovrOf(p)) : '?'), h('span', null, p ? p.name.split(' ').pop() : 'Empty')));
+  });
+  return wrap;
+}
+
+/** Read-only preview of a fixture the user's club is not part of. */
+function fixturePreview(f) {
+  const G = S.G, hc = club(f.home), ac = club(f.away);
+  if (!hc || !ac) return empty('Fixture not found');
+  const root = h('div', { id: 'matchday' });
+  const side = c => { const p = posInLeague(c.id); return h('div', null, h('div', { class: 'b tx2', style: { marginBottom: '4px' } }, c.name),
+    h('div', { class: 'kv', style: { gridTemplateColumns: '1fr' } }, h('div', null, h('span', null, 'Form'), formPills(formOf(c.id))), h('div', null, h('span', null, 'League position'), h('b', null, p ? `${ordinal(p.pos)} (${p.row.pts} pts)` : '-')), h('div', null, h('span', null, 'Best XI avg'), h('b', null, topAvg(c).toFixed(1))), h('div', null, h('span', null, 'Manager'), h('b', null, G.managers[c.managerId]?.name || '-')))); };
+  root.appendChild(h('div', { class: 'card' },
+    h('div', { class: 'row sp' }, h('span', { class: 'pill b' }, compName(f)), h('span', { class: 'sm mu' }, `${f.round || ''} · ${fmt(f.date)}`)),
+    h('div', { class: 'score', style: { margin: '14px 0' } },
+      h('div', { class: 'tm', onclick: () => go('/club/' + hc.id) }, crest(hc), h('div', { style: { marginTop: '6px' } }, hc.name)),
+      h('div', { class: 'mu b' }, 'vs'),
+      h('div', { class: 'tm', onclick: () => go('/club/' + ac.id) }, crest(ac), h('div', { style: { marginTop: '6px' } }, ac.name))),
+    h('div', { class: 'sm mu c' }, `${hc.name} stadium${hc.capacity ? ' · ' + hc.capacity.toLocaleString('en-GB') : ''}`)));
+  root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Match preview'), h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' } }, side(hc), side(ac))));
+  root.appendChild(h('div', { class: 'empty' }, 'This is not your fixture, so there is no lineup to set.'));
   return root;
 }
 
@@ -156,7 +194,7 @@ export function reportScreen(fid, live) {
   root.appendChild(rest);
 
   if (live) {
-    const skip = h('button', { class: 'btn block', id: 'btn-skip', style: { marginBottom: '12px' } }, 'Skip to full time');
+    const skip = h('button', { class: 'btn block skipbtn', id: 'btn-skip' }, 'Skip to full time');
     root.insertBefore(skip, evCard);
     let m = 0, timer = null, sH = 0, sA = 0, idx = 0;
     const finish = () => {

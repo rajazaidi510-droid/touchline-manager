@@ -25,6 +25,25 @@ function flows(sum, fin) {
 const flowCard = (title, o, cls) => { const max = Math.max(1, ...Object.values(o)); const tot = Object.values(o).reduce((a, b) => a + b, 0);
   return h('div', { class: 'card' }, h('h3', null, title, h('b', { style: { color: 'var(--tx)' } }, fmtMoney(tot))), Object.entries(o).map(([k, v]) => h('div', { style: { margin: '8px 0' } }, h('div', { class: 'row sp sm' }, h('span', null, LABEL[k] || k), h('b', null, fmtMoney(v))), bar(v, max, cls)))); };
 
+const COLS = ['#a970e6', '#60a5fa', '#4ade80', '#facc15', '#fb923c', '#f87171', '#2dd4bf'];
+const svgEl = (n, a = {}, txt) => { const e = document.createElementNS('http://www.w3.org/2000/svg', n); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; return e; };
+/** Inline SVG chart: income and spending as stacked columns by category. */
+function flowChart(inc, exp) {
+  const bars = [['Income', inc], ['Spending', exp]]; const tot = o => Object.values(o).reduce((a, b) => a + b, 0);
+  const max = Math.max(1, tot(inc), tot(exp));
+  const W = 320, H = 150, base = 120, top = 14, bw = 70;
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Income and spending this season' });
+  [0, .5, 1].forEach(f => svg.appendChild(svgEl('line', { x1: 12, x2: W - 12, y1: base - f * (base - top), y2: base - f * (base - top), stroke: '#2f3644', 'stroke-width': 1 })));
+  bars.forEach(([name, o], bi) => {
+    const x = 50 + bi * 130; let y = base; const entries = Object.entries(o).filter(([, v]) => v > 0);
+    entries.forEach(([k, v], i) => { const hgt = v / max * (base - top); y -= hgt; svg.appendChild(svgEl('rect', { x, y, width: bw, height: Math.max(1, hgt), fill: COLS[i % COLS.length], rx: 2 })); });
+    svg.appendChild(svgEl('text', { x: x + bw / 2, y: Math.min(y - 4, base - 4), 'text-anchor': 'middle', fill: '#e8ecf3', 'font-size': 11, 'font-weight': 700 }, fmtMoney(tot(o))));
+    svg.appendChild(svgEl('text', { x: x + bw / 2, y: base + 16, 'text-anchor': 'middle', fill: '#8b95a7', 'font-size': 10.5 }, name));
+  });
+  const key = h('div', { class: 'legend' }, [...new Set([...Object.keys(inc), ...Object.keys(exp)])].map((k, i) => h('span', null, h('i', { style: { background: COLS[i % COLS.length] } }), LABEL[k] || k)));
+  return h('div', { class: 'card', id: 'fin-chart' }, h('h3', null, 'Income vs spending'), svg, key);
+}
+
 export function financeScreen() {
   const G = S.G, c = userClub();
   if (!c) return empty('You have no club.');
@@ -44,8 +63,10 @@ export function financeScreen() {
     const rows = [['Est. yearly revenue', sum.estRevenue != null ? fmtMoney(sum.estRevenue) : null], ['Net this season', sum.net != null ? fmtMoney(sum.net) : null], ['Wage headroom', sum.wageHeadroom != null ? fmtMoney(sum.wageHeadroom) + '/wk' : null], ['Financial status', sum.status ? String(sum.status) : null]].filter(r => r[1]);
     if (rows.length) root.appendChild(card('Summary', h('div', { class: 'kv' }, rows.map(([k, v]) => h('div', null, h('span', null, k), h('b', { class: k === 'Net this season' && sum.net < 0 ? 'red' : sum.status === 'crisis' && k === 'Financial status' ? 'red' : '' }, v))))));
   }
-  root.appendChild(flowCard('Income this season', inc, ''));
-  root.appendChild(flowCard('Spending this season', exp, 'd'));
+  const anyMoney = Object.values(inc).some(v => v > 0) || Object.values(exp).some(v => v > 0);
+  if (anyMoney) root.appendChild(flowChart(inc, exp)); else root.appendChild(h('div', { class: 'card' }, empty('No money has moved yet', 'Income and spending build up as matches are played and wages are paid.', null, null, 'euro')));
+  if (anyMoney) root.appendChild(flowCard('Income this season', inc, ''));
+  if (anyMoney) root.appendChild(flowCard('Spending this season', exp, 'd'));
   const pay = sum && sum.payables;
   if (pay && (pay.totalOwes || pay.totalOwed)) root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Instalments and add-ons'), h('div', { class: 'kv' }, h('div', null, h('span', null, 'You owe clubs'), h('b', { class: 'red' }, fmtMoney(pay.totalOwes || 0))), h('div', null, h('span', null, 'Clubs owe you'), h('b', { class: 'grn' }, fmtMoney(pay.totalOwed || 0))))));
   root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Board'),

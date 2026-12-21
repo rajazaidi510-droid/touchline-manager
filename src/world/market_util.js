@@ -68,11 +68,11 @@ export function wageBill(G, club) {
 }
 
 // ---- name pools by nationality (built once per G object) ----
-const POOLS = new WeakMap();
 const okFirst = s => typeof s === 'string' && /^[A-Za-zÀ-ÿ'’\-]{3,}$/.test(s);
 /** Name pools { first:{natId:[...]}, last:{natId:[...]}, natCount:{clubId:{natId:n}} }. */
 export function namePools(G) {
-  let pl = POOLS.get(G);
+  const mk = (G.market ||= {});
+  let pl = mk.pools;   // stored in G so a loaded game continues identically
   if (pl && pl.season === G.season) return pl;
   const first = {}, last = {}, cnt = {};
   for (const id in G.players) {
@@ -83,7 +83,7 @@ export function namePools(G) {
     if (p.clubId != null) { const c = cnt[p.clubId] || (cnt[p.clubId] = {}); c[n] = (c[n] || 0) + 1; }
   }
   pl = { first, last, cnt, season: G.season, nid: G.nextIds.player };
-  POOLS.set(G, pl);
+  mk.pools = pl;
   return pl;
 }
 /** Most common nationality among a club's players. */
@@ -134,4 +134,10 @@ export function movePlayer(G, p, toClubId, contract, { keepLoan = false } = {}) 
 /** Fast age in whole years on a date (ISO strings). */
 export function ageFast(born, date) {
   return (+date.slice(0, 4)) - (+born.slice(0, 4)) - (date.slice(5) < born.slice(5) ? 1 : 0);
+}
+
+/** Lazily keep the user's transfer budget within the cash he actually has (an AI club's budget is left alone). */
+export function syncTransferBudget(G, c) {
+  if (c && c.id === G.userClubId && c.transferBudget > Math.max(0, c.balance)) c.transferBudget = Math.max(0, Math.round(c.balance));
+  return c ? c.transferBudget : 0;
 }

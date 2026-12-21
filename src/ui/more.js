@@ -5,24 +5,27 @@ import { managers, state, safe } from './api.js';
 import { posInLeague, ordinal, EXPECT } from './helpers.js';
 import { formPills } from './home.js';
 import { fixtureRow } from './matches.js';
+import { icon } from './icons.js';
+import { maybeTour } from './tour.js';
 import { fmtMoney } from '../core/util.js';
 import { fmt } from '../core/date.js';
 import { autosave, setGame, loadSlot, updateChrome } from './actions.js';
 
-const link = (path, title, sub) => h('div', { class: 'item chev', onclick: () => go(path) }, h('div', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null));
+const link = (path, title, sub, ico) => h('div', { class: 'item chev', onclick: () => go(path) }, ico ? h('span', { class: 'mu' }, icon(ico, 20)) : null, h('div', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null));
 
 export function moreScreen() {
-  const G = S.G, c = userClub();
-  return h('div', null, pageTitle('More'), h('div', { class: 'card flush list' },
-    link('/calendar', 'Calendar', 'Skip to a date or go on holiday'), link('/staff', 'Staff & delegation', 'Director of Football, coaches, assistant'), link('/training', 'Training', 'Individual attribute focus'),
-    link('/club/' + (c ? c.id : ''), 'Club', c ? c.name : ''), link('/manager', 'Manager', G.managers[G.userManagerId]?.name), link('/jobs', 'Jobs & vacancies', c ? 'Job market' : 'You are unemployed'),
-    link('/saves', 'Save / Load', ''), link('/settings', 'Settings', '')));
+  const G = S.G, c = userClub(), m = G.managers[G.userManagerId];
+  const grp = (t, ...kids) => h('div', null, h('div', { class: 'sec' }, h('span', null, t)), h('div', { class: 'card flush list' }, ...kids));
+  return h('div', null, pageTitle('More'),
+    grp('Club', link('/club/' + (c ? c.id : ''), 'Club profile', c ? c.name : 'You have no club', 'shirt')),
+    grp('Manager', link('/manager', 'Manager profile', m && m.name ? m.name : '', 'user'), link('/jobs', 'Jobs & vacancies', c ? 'Offers and open positions' : 'You are unemployed', 'flag')),
+    grp('Game', link('/saves', 'Save / Load', 'Slots and autosave', 'chart'), link('/settings', 'Settings', 'About and app options', 'gear')));
 }
 
 // ---------- club ----------
 export function clubScreen(id) {
-  const G = S.G, c = club(+id) || userClub();
-  if (!c) return empty('No club');
+  const G = S.G, c = id ? club(+id) : userClub();
+  if (!c) return empty(id ? 'Club not found' : 'No club');
   const own = c.id === G.userClubId, L = G.leagues[c.leagueId], mgr = G.managers[c.managerId];
   const ps = c.playerIds.map(i => G.players[i]).filter(Boolean).sort((a, b) => ovrOf(b) - ovrOf(a));
   const pos = posInLeague(c.id);
@@ -55,7 +58,8 @@ export function managerScreen() {
 }
 
 const idOf = x => (typeof x === 'number' ? x : x?.clubId ?? x?.id);
-const JOB_REASON = { no_vacancy: 'That club has no vacancy.', reputation_too_low: 'Your reputation is too low for that club.', preferred_other_candidate: 'They preferred another candidate.', already_yours: 'You already manage that club.' };
+const JOB_REASON = { no_vacancy: 'That club has no vacancy.', reputation_too_low: 'Your reputation is too low for that club.', preferred_other_candidate: 'They preferred another candidate.', already_yours: 'You already manage that club.', recently_rejected: 'They turned you down recently. Try again in a couple of months.', offer_expired: 'That job offer has expired.', expired: 'That job offer has expired.', no_offer: 'That job offer is no longer available.' };
+export const jobReason = r => JOB_REASON[r] || String(r || 'Not possible right now').replace(/_/g, ' ');
 export function jobsScreen() {
   const G = S.G, c = userClub();
   const raw = safe(managers.jobOffers, [G], []); const offers = (Array.isArray(raw) ? raw : []).map(x => ({ id: idOf(x), o: x })).filter(x => G.clubs[x.id]);
@@ -64,12 +68,12 @@ export function jobsScreen() {
   if (!c) root.appendChild(h('div', { class: 'warn' }, 'You are unemployed. Apply for a vacancy or wait for offers (use Continue to pass time).'));
   root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Job offers')),
     offers.length ? h('div', { class: 'list' }, offers.map(({ id }) => { const k = G.clubs[id]; return h('div', { class: 'item' }, crest(k), h('div', { class: 'grow', onclick: () => go('/club/' + id) }, h('div', { class: 't' }, k.name), h('div', { class: 's' }, `${G.leagues[k.leagueId]?.name || ''} · ${EXPECT[k.board?.expectation] || ''}`)),
-      h('button', { class: 'btn sm pri', onclick: () => confirmSheet('Accept job at ' + k.name + '?', c ? `You will leave ${c.name}. This cannot be undone.` : 'You will become their manager.', 'Accept', () => { const r = safe(managers.acceptJob, [G, id], null); if (r === null || r.ok === false) toast(r?.reason || 'Could not accept'); else { toast('Welcome to ' + k.name); updateChrome(); go('/home'); } }) }, 'Accept')); })) : empty('No offers at the moment')));
+      h('button', { class: 'btn sm pri', onclick: () => confirmSheet('Accept job at ' + k.name + '?', c ? `You will leave ${c.name}. This cannot be undone.` : 'You will become their manager.', 'Accept', () => { const r = safe(managers.acceptJob, [G, id], null); if (r === null || r.ok === false) toast(jobReason(r?.reason)); else { toast('Welcome to ' + k.name); updateChrome(); go('/home'); } }) }, 'Accept')); })) : empty('No offers at the moment')));
   root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Vacancies')),
     vac.length ? h('div', { class: 'list' }, vac.map(k => h('div', { class: 'item' }, crest(k), h('div', { class: 'grow', onclick: () => go('/club/' + k.id) }, h('div', { class: 't' }, k.name), h('div', { class: 's' }, `${G.leagues[k.leagueId]?.name || ''} · ${'★'.repeat(Math.max(1, Math.round(k.prestige / 20)))}`)),
       h('button', { class: 'btn sm', 'data-apply': k.id, onclick: () => { const r = safe(managers.applyForJob, [G, k.id], null); if (r === null) { toast('Job market not available yet'); return; }
         if (r.accepted === false || r.ok === false) { toast(JOB_REASON[r.reason] || String(r.reason || 'Application rejected').replace(/_/g, ' '), 3000); return; }
-        confirmSheet(k.name + ' want you!', `${k.name} offer you the job. Accepting is final once you start.${c ? ' You leave ' + c.name + '.' : ''}`, 'Accept job', () => { const a = safe(managers.acceptJob, [G, k.id], null); if (!a || a.ok === false) toast('Could not accept'); else { toast('Welcome to ' + k.name); updateChrome(); go('/home'); } }); } }, 'Apply')))) : empty('No vacancies right now')));
+        confirmSheet(k.name + ' want you!', `${k.name} offer you the job. Accepting is final once you start.${c ? ' You leave ' + c.name + '.' : ''}`, 'Accept job', () => { const a = safe(managers.acceptJob, [G, k.id], null); if (!a || a.ok === false) toast(jobReason(a?.reason)); else { toast('Welcome to ' + k.name); updateChrome(); go('/home'); } }); } }, 'Apply')))) : empty('No vacancies right now')));
   return root;
 }
 
@@ -79,7 +83,7 @@ export async function savesScreen() {
   const root = h('div', null, pageTitle('Save / Load'));
   const doSave = async slot => { const b = busy('Saving…'); await tick(30); try { await state.saveGame(G, slot); toast('Saved to ' + slot); } catch (e) { toast('Save failed: ' + e.message, 3500); } finally { b.done(); rerender(); } };
   root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Save current game'), h('div', { class: 'chips' }, ['slot1', 'slot2', 'slot3'].map(s => h('button', { class: 'btn', 'data-save': s, onclick: () => { if (saves.some(x => x.slot === s)) confirmSheet('Overwrite ' + s + '?', 'The existing save in this slot will be replaced and cannot be recovered.', 'Overwrite', () => doSave(s), true); else doSave(s); } }, s.replace('slot', 'Slot '))))));
-  root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Saved games')), saves.length ? h('div', { class: 'list' }, saves.map(s => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, `${s.slot === 'auto' ? 'Autosave' : s.slot}: ${s.club}`), h('div', { class: 's' }, `in-game ${s.date}`)),
+  root.appendChild(h('div', { class: 'card flush' }, h('div', { style: { padding: '12px 12px 4px' } }, h('h3', null, 'Saved games')), saves.length ? h('div', { class: 'list' }, saves.map(s => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, `${s.slot === 'auto' ? 'Autosave' : s.slot}: ${s.club}`), h('div', { class: 's' }, fmt(s.date))),
     h('button', { class: 'btn sm pri', onclick: () => confirmSheet('Load ' + s.slot + '?', 'Unsaved progress in the current game will be lost.', 'Load', async () => { const b = busy('Loading…'); await tick(30); try { if (await loadSlot(s.slot)) go('/home'); } finally { b.done(); } }) }, 'Load'),
     h('button', { class: 'btn sm dn', onclick: () => confirmSheet('Delete ' + s.slot + '?', 'This permanently deletes the save. It cannot be undone.', 'Delete', async () => { await state.deleteSave(s.slot); rerender(); }, true) }, 'Del')))) : empty('No saves')));
   return root;
@@ -92,6 +96,7 @@ export function settingsScreen() {
   root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Game'),
     h('div', { style: { display: 'grid', gap: '8px' } },
       h('button', { class: 'btn', onclick: async () => { await autosave(); toast('Saved'); } }, 'Save now'),
+      h('button', { class: 'btn', id: 'btn-tour', onclick: () => maybeTour(true) }, 'Replay the intro tour'),
       h('button', { class: 'btn', onclick: () => confirmSheet('Quit to main menu?', 'The game autosaves first. You can continue from the main menu.', 'Quit', async () => { await autosave(); S.G = null; go('/start'); }) }, 'Quit to main menu'),
       h('button', { class: 'btn', onclick: async () => { try { const regs = await navigator.serviceWorker.getRegistrations(); await Promise.all(regs.map(r => r.unregister())); for (const k of await caches.keys()) await caches.delete(k); toast('Cache cleared. Reloading…'); setTimeout(() => location.reload(), 600); } catch (e) { toast('Not available: ' + e.message); } } }, 'Update app (clear cache, keep saves)'))));
   root.appendChild(h('p', { class: 'xs mu' }, 'Touchline Manager. All data is stored on this device (IndexedDB). Saves are never uploaded.'));

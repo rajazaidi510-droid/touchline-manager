@@ -1,13 +1,14 @@
 // Player profile + actions (renew, retrain, list, release, make offer).
 import { h, card, rt, pill, bar, empty, sheet, confirmSheet, toast, chips, seg, stars, matchRt } from './dom.js';
-import { S, go, club, clubName, ovrOf, dynOf, ageOf, nationName, isInjured, userClub, rerender, nextFixtureOf, unavailable } from './ctx.js';
+import { dY, back, S, go, club, clubName, ovrOf, dynOf, ageOf, nationName, isInjured, userClub, rerender, nextFixtureOf, unavailable } from './ctx.js';
 import { ratings, roles, contracts, retraining, transfers, valuation, safe, rolesForSlot, roleRate, roleName } from './api.js';
 import { fmtMoney, clamp } from '../core/util.js';
 import { fmt, fmtShort, diffDays, addDays } from '../core/date.js';
 import { arrow, fitCls } from './squad.js';
 import { openBid, delegateSheet } from './negotiate.js';
 import { trainingPanel } from './training.js';
-import { posBadge } from './dom.js';
+import { posBadge, clubColors, crest } from './dom.js';
+import { icon } from './icons.js';
 
 const FMAP = { GK: [50, 90], CB: [50, 74], LB: [12, 72], RB: [88, 72], LWB: [12, 57], RWB: [88, 57], CDM: [50, 60], CM: [50, 46], LM: [12, 42], RM: [88, 42], CAM: [50, 31], LW: [14, 20], RW: [86, 20], ST: [50, 9] };
 const POS_SLOT = { GK: 'GK', CB: 'CB', LB: 'LB', RB: 'RB', LWB: 'LWB', RWB: 'RWB', CDM: 'DM', CM: 'CM', LM: 'LM', RM: 'RM', CAM: 'AM', LW: 'LW', RW: 'RW', ST: 'ST' };
@@ -27,6 +28,12 @@ export function scoutedPot(p) {
 }
 const potStars = pot => (pot >= 85 ? 5 : pot >= 78 ? 4.5 : pot >= 72 ? 4 : pot >= 66 ? 3.5 : pot >= 60 ? 3 : pot >= 54 ? 2.5 : 2);
 
+const natCode = p => { const n = nationName(p.natId) || ''; return n ? n.replace(/[^A-Za-z ]/g, '').slice(0, 3).toUpperCase() : '---'; };
+function avatarOf(p) {
+  const k = p.clubId != null ? S.G.clubs[p.clubId] : null; const [c1] = clubColors(k || { name: 'free' });
+  const ini = p.name.split(' ').filter(Boolean).map(x => x[0]).slice(0, 2).join('').toUpperCase();
+  return h('div', { class: 'avatar', style: { background: `linear-gradient(160deg,${c1},#1b1f27)` } }, icon('user', 44), h('span', null, ini));
+}
 export function playerScreen(id) {
   const G = S.G, p = G.players[id];
   if (!p) return empty('Player not found');
@@ -36,20 +43,20 @@ export function playerScreen(id) {
   const inj = isInjured(p);
   // header
   root.appendChild(h('div', { class: 'card' },
-    h('div', { class: 'ph' }, rt(o, true),
+    h('div', { class: 'ph' }, avatarOf(p),
       h('div', { class: 'grow' }, h('div', { class: 'nm' }, p.name),
-        h('div', { class: 'sm mu' }, posBadge(p.pos), `${(p.alt || []).length ? ' ' + p.alt.join(', ') : ''} · ${ageOf(p)} yrs · ${nationName(p.natId)}`),
-        h('div', { class: 'sm', onclick: () => p.clubId != null && go('/club/' + p.clubId), style: { color: 'var(--ac)' } }, p.clubId != null ? clubName(p.clubId) : 'Free agent', p.loan ? ` (loan from ${clubName(p.loan.fromClubId)})` : '')),
-      h('div', { class: 'c' }, h('div', { class: 'xs mu' }, 'Current'), rt(d), ' ', arrow(p.form || 0))),
+        h('div', { class: 'sm mu row', style: { gap: '6px', flexWrap: 'wrap', minHeight: 0, marginTop: '3px' } }, posBadge(p.pos), (p.alt || []).length ? p.alt.join(', ') : null, `${ageOf(p)} yrs`, h('span', { class: 'natchip' }, natCode(p))),
+        h('div', { class: 'sm', onclick: () => p.clubId != null && go('/club/' + p.clubId), style: { color: 'var(--ac)', marginTop: '3px' } }, p.clubId != null ? clubName(p.clubId) : 'Free agent', p.loan ? ` (loan from ${clubName(p.loan.fromClubId)})` : '')),
+      h('div', { class: 'c' }, h('div', { class: 'xs mu' }, 'OVR'), rt(o, true), h('div', null, arrow(p.form || 0)))),
     h('div', { class: 'chips', style: { margin: '8px 0' } },
-      inj ? pill(`Injured: ${p.injury.type || ''} until ${p.injury.until}`, 'r') : null,
+      inj ? pill(`Injured: ${p.injury.type || ''} until ${dY(p.injury.until)}`, 'r') : null,
       p.retrain ? pill(`Retraining → ${p.retrain.pos}`, 'o') : null,
       p.listed || G.market.listed.includes(p.id) ? pill('Transfer listed', 'y') : null,
       G.market.shortlist.includes(p.id) ? pill('Shortlisted', 'b') : null,
       (p.traits || []).slice(0, 4).map(t => pill(t))),
     h('div', { class: 'kv', style: { marginTop: '6px' } },
       kv('Value', fmtMoney(p.value || 0)), kv('Wage', p.contract ? fmtMoney(p.contract.wage) + '/wk' : '-'),
-      kv('Contract', p.contract ? 'until ' + p.contract.until : 'None'), kv('Foot', (p.foot === 'L' ? 'Left' : 'Right') + ` · WF ${'★'.repeat(p.wf || 1)}`),
+      kv('Contract', p.contract ? 'until ' + dY(p.contract.until) : 'None'), kv('Foot', (p.foot === 'L' ? 'Left' : 'Right') + ` · WF ${'★'.repeat(p.wf || 1)}`),
       kv('Skill moves', '★'.repeat(p.sm || 1)), kv('Fitness', h('span', { class: fitCls(p.fitness) }, Math.round(p.fitness) + '%')), kv('Sharpness', Math.round(p.sharpness) + '%'),
       kv('Potential', h('span', { class: 'nowrap' }, h('span', { class: 'stars' }, '★'.repeat(Math.floor(potStars(sp.hi))) + (potStars(sp.hi) % 1 ? '½' : '')), sp.exact ? ` ${sp.hi}` : ` ${sp.lo}-${sp.hi}`)),
       kv('Form (last 6)', (p.ratings || []).length ? h('span', { class: 'chips', style: { gap: '3px' } }, p.ratings.slice(-6).map(r => matchRt(r))) : '-'))));
@@ -95,27 +102,35 @@ function roleSuitability(p) {
 }
 
 function actionsCard(p, own) {
-  const G = S.G, c = userClub(); const btns = [];
-  const act = (label, fn, cls = '', id) => btns.push(h('button', { class: 'lnk ' + cls, id, onclick: fn }, label));
-  if (own) {
-    act('Renew contract', () => go('/renew/' + p.id), '', 'act-renew');
-    act('Training focus', () => go('/training/' + p.id), '', 'act-training');
-    act('Retrain position', () => retrainSheet(p), '');
+  const G = S.G, c = userClub(); const items = [];
+  const act = (label, fn, o = {}) => items.push({ label, fn, ...o });
+  if (own && p.loan) {
+    act('Training focus', () => go('/training/' + p.id), { id: 'act-training', primary: true });
+    act('Retrain position', () => retrainSheet(p), { ico: 'swap' });
+  } else if (own) {
+    act('Renew contract', () => go('/renew/' + p.id), { id: 'act-renew', primary: true });
+    act('Training focus', () => go('/training/' + p.id), { id: 'act-training', primary: true });
+    act('Retrain position', () => retrainSheet(p), { ico: 'swap' });
     const listed = p.listed || G.market.listed.includes(p.id);
-    act(listed ? 'Remove from list' : 'Transfer list', () => { toggleList(p, 'listed'); }, '');
+    act(listed ? 'Remove from transfer list' : 'Transfer list', () => { toggleList(p, 'listed'); }, { ico: 'euro' });
     const ll = G.market.loanList.includes(p.id);
-    act(ll ? 'Remove loan list' : 'Loan list', () => { toggleList(p, 'loan'); }, '');
-    act('Release', () => releaseSheet(p), 'dn');
+    act(ll ? 'Remove from loan list' : 'Loan list', () => { toggleList(p, 'loan'); }, { ico: 'users' });
+    act('Release player', () => releaseSheet(p), { dn: true, ico: 'cross' });
   } else if (c) {
-    if (p.clubId != null && !p.loan) act('Make offer', () => openBid(p.id), 'pur', 'act-offer');
-    else if (p.clubId == null) act('Sign free agent', () => offerSheet(p, 'free'), 'pur', 'act-offer');
-    if (p.clubId != null && !p.loan) act('Delegate to DoF', () => delegateSheet(p), '', 'act-delegate');
-    if (p.clubId != null) act('Loan offer', () => offerSheet(p, 'loan'), '');
+    if (p.clubId != null && !p.loan) act('Make offer', () => openBid(p.id), { id: 'act-offer', primary: true, pri: true });
+    else if (p.clubId == null) act('Sign free agent', () => offerSheet(p, 'free'), { id: 'act-offer', primary: true, pri: true });
     const sl = G.market.shortlist.includes(p.id);
-    act(sl ? 'Remove shortlist' : 'Shortlist', () => { if (safe(transfers.toggleShortlist, [G, p.id], undefined) === undefined) { if (sl) G.market.shortlist = G.market.shortlist.filter(x => x !== p.id); else G.market.shortlist.push(p.id); } rerender(); }, '');
+    act(sl ? 'Shortlisted' : 'Shortlist', () => { if (safe(transfers.toggleShortlist, [G, p.id], undefined) === undefined) { if (sl) G.market.shortlist = G.market.shortlist.filter(x => x !== p.id); else G.market.shortlist.push(p.id); } rerender(); }, { primary: true, ico: 'star' });
+    if (p.clubId != null && !p.loan) act('Delegate to Director of Football', () => delegateSheet(p), { id: 'act-delegate', ico: 'user' });
+    if (p.clubId != null) act('Loan offer', () => offerSheet(p, 'loan'), { ico: 'swap' });
   }
-  if (!btns.length) return null;
-  return h('div', { class: 'acts', id: 'player-actions' }, btns);
+  if (!items.length) return null;
+  const prim = items.filter(i => i.primary), rest = items.filter(i => !i.primary);
+  const note = own && p.loan ? h('div', { class: 'xs mu', id: 'on-loan', style: { padding: '0 10px 6px' } }, `On loan from ${clubName(p.loan.fromClubId ?? p.loan.from)}${p.loan.until ? ' until ' + dY(p.loan.until) : ''}`) : null;
+  const menu = () => sheet(p.name, (b, close) => { rest.forEach(i => b.appendChild(h('div', { class: 'menu-row' + (i.dn ? ' dn' : ''), id: i.id, onclick: () => { close(); i.fn(); } }, icon(i.ico || 'chev', 20), h('span', { class: 'grow' }, i.label)))); });
+  return h('div', { id: 'player-actions' }, note, h('div', { class: 'row', style: { padding: '0 10px 8px', gap: '6px' } },
+    prim.map(i => h('button', { class: 'btn grow' + (i.pri ? ' pri' : ''), id: i.id, onclick: i.fn }, i.ico ? icon(i.ico, 15) : null, i.label)),
+    rest.length ? h('button', { class: 'btn', id: 'act-more', 'aria-label': 'More actions', style: { width: '44px', padding: 0 }, onclick: menu }, icon('more', 20)) : null));
 }
 
 function toggleList(p, which) {
@@ -156,7 +171,7 @@ function renewSheet(p) {
   let years = clamp(dem?.years ?? 3, 1, 5), pct = 100, msg = null;
   sheet('Renew: ' + p.name, (b, close, repaint) => {
     const wage = Math.round(baseWage * pct / 100 / 100) * 100;
-    b.appendChild(h('div', { class: 'kv' }, kv('Current', `${fmtMoney(p.contract?.wage || 0)}/wk to ${p.contract?.until || '-'}`), kv('Demand', dem ? `${fmtMoney(baseWage)}/wk, ${dem.years || years} yrs` : 'Unknown'), kv('Age / OVR', `${ageOf(p)} / ${ovrOf(p)}`), kv('Morale', dem?.mood || dem?.morale || '-')));
+    b.appendChild(h('div', { class: 'kv' }, kv('Current', `${fmtMoney(p.contract?.wage || 0)}/wk to ${p.contract ? dY(p.contract.until) : '-'}`), kv('Demand', dem ? `${fmtMoney(baseWage)}/wk, ${dem.years || years} yrs` : 'Unknown'), kv('Age / OVR', `${ageOf(p)} / ${ovrOf(p)}`), kv('Morale', dem?.mood || dem?.morale || '-')));
     const val = h('b', null, fmtMoney(wage) + '/wk');
     const inp = h('input', { type: 'range', min: 60, max: 200, step: 1, value: pct });
     inp.addEventListener('input', () => { pct = +inp.value; val.textContent = fmtMoney(Math.round(baseWage * pct / 100 / 100) * 100) + '/wk'; });
@@ -169,7 +184,7 @@ function renewSheet(p) {
     function submit(w, y) {
       const r = safe(contracts.offerRenewal, [G, p.id, { wage: w, years: y, releaseClause: null }], null);
       if (!r) { msg = { text: 'The contracts module is not available yet.' }; return repaint(); }
-      if (r.accepted) { toast(`${p.name} signed until ${p.contract?.until || ''}`); close(); rerender(); return; }
+      if (r.accepted) { toast(`${p.name} signed until ${dY(p.contract?.until)}`); close(); rerender(); return; }
       msg = { text: RENEW_REASON[r.reason] || r.reason || 'Offer rejected.', counter: r.counter }; repaint();
     }
   });

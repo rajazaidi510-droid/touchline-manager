@@ -1,5 +1,6 @@
 // Transfers: search, shortlist, offers, window status.
-import { h, card, pill, rt, empty, pageTitle, seg, chips, sheet, toast, bar, posBadge } from './dom.js';
+import { h, card, pill, rt, empty, pageTitle, seg, chips, sheet, toast, bar, posBadge, crest } from './dom.js';
+import { icon } from './icons.js';
 import * as C from './compat.js';
 import { bidLines } from './negotiate.js';
 import { S, go, club, clubName, userClub, ovrOf, ageOf, rerender, POS_ORDER } from './ctx.js';
@@ -64,7 +65,7 @@ function searchView() {
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') { f.text = inp.value; runSearch(); rerender(); } });
   const root = h('div', null,
     h('div', { class: 'row pad', style: { marginTop: '4px' } }, h('div', { class: 'grow' }, inp), h('button', { class: 'btn pri', id: 'btn-search', onclick: () => { f.text = inp.value; runSearch(); rerender(); } }, 'Go'), h('button', { class: 'btn', id: 'btn-filters', onclick: () => filterSheet() }, 'Filters')),
-    h('div', { class: 'scrollx' }, chips([['', 'All'], ['GK', 'GK'], ['DEF', 'DEF'], ['MID', 'MID'], ['ATT', 'ATT']], f.group, v => { f.group = v; f.pos = ''; runSearch(); rerender(); })),
+    h('div', { class: 'scrollx' }, chips([['', 'All'], ['GK', 'GK'], ['DEF', 'DEF'], ['MID', 'MID'], ['ATT', 'ATT']], f.group, v => { f.group = v; f.pos = ''; runSearch(); rerender(); }), h('span', { style: { width: '6px', flex: 'none' } }), ...[['freeAgents', 'Free agents'], ['expiring', 'Expiring'], ['listed', 'Listed']].map(([k, l]) => h('button', { class: 'chip' + (f[k] ? ' on' : ''), 'data-quick': k, onclick: () => { f[k] = !f[k]; runSearch(); rerender(); } }, l))),
     h('div', { class: 'row sp sm pad' }, h('span', { class: 'mu' }, `${ts.results.total.toLocaleString('en-GB')} players`),
       h('span', { class: 'row' }, h('span', { class: 'mu' }, 'Sort'), chips([['ovr', 'OVR'], ['value', 'Value'], ['age', 'Age'], ['pot', 'Pot']], ts.sort, v => { ts.sort = v; runSearch(); rerender(); }))));
   const slice = ts.results.ids.map(id => G.players[id]).filter(Boolean);
@@ -77,7 +78,16 @@ export function playerRow(p, extra) {
   return h('div', { class: 'item chev', 'data-pid': p.id, onclick: () => go('/player/' + p.id) },
     posBadge(p.pos),
     h('div', { class: 'grow' }, h('div', { class: 't ell' }, p.name), h('div', { class: 's ell' }, `${ageOf(p)}y · ${p.clubId != null ? clubName(p.clubId) : 'Free agent'} · ${fmtMoney(p.value || 0)}${p.contract ? ' · ' + p.contract.until.slice(0, 4) : ''}`)),
-    rt(ovrOf(p)), extra || null);
+    rt(ovrOf(p)), extra || starBtn(p));
+}
+/** Shortlist star toggle for a player row. */
+export function starBtn(p) {
+  const G = S.G, on = G.market.shortlist.includes(p.id);
+  return h('button', { class: 'star' + (on ? ' on' : ''), 'data-star': p.id, 'aria-label': on ? 'Remove from shortlist' : 'Add to shortlist', onclick: e => {
+    e.stopPropagation();
+    if (safe(transfers.toggleShortlist, [G, p.id], undefined) === undefined) { if (on) G.market.shortlist = G.market.shortlist.filter(x => x !== p.id); else G.market.shortlist.push(p.id); }
+    const now = G.market.shortlist.includes(p.id); e.currentTarget.classList.toggle('on', now); e.currentTarget.replaceChildren(icon(now ? 'starFill' : 'star', 19)); toast(now ? 'Shortlisted' : 'Removed from shortlist', 1200);
+  } }, icon(on ? 'starFill' : 'star', 19));
 }
 function filterSheet() {
   const G = S.G, f = ts.f;
@@ -101,7 +111,7 @@ function filterSheet() {
 // ---------- shortlist ----------
 function shortlistView() {
   const G = S.G; const ps = G.market.shortlist.map(id => G.players[id]).filter(Boolean);
-  return h('div', { class: 'card flush list' }, ps.length ? ps.map(p => playerRow(p)) : empty('Your shortlist is empty. Open a player and tap Shortlist.'));
+  return h('div', { class: 'card flush list' }, ps.length ? ps.map(p => playerRow(p)) : empty('Your shortlist is empty', 'Tap the star next to a player to follow him here.', null, null, 'star'));
 }
 
 // ---------- offers ----------
@@ -120,12 +130,12 @@ function offersView() {
       return h('div', { class: 'item', 'data-offer': o.id, style: { flexWrap: 'wrap' } },
         h('div', { class: 'grow', onclick: () => go('/incoming/' + o.id) }, h('div', { class: 't' }, p.name), h('div', { class: 's' }, `${clubName(o.buyerId)} · ${line(o)} · value ${money(p.value || 0)}`)), pill(ST[o.status] || o.status, stCls(o.status)),
         o.status === 'pending_user' ? h('div', { class: 'row', style: { width: '100%', minHeight: '24px', gap: '14px' } },
-          h('button', { class: 'lnk', onclick: () => go('/incoming/' + o.id) }, 'Review: accept / counter / reject')) : null); })) : empty('No bids right now')));
+          h('button', { class: 'lnk', onclick: () => go('/incoming/' + o.id) }, 'Review: accept / counter / reject')) : null); })) : empty('No bids right now', 'Offers from other clubs for your players land here.', null, null, 'swap')));
   root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Your offers'),
     outgoing.length ? h('div', { class: 'list', id: 'outgoing-list' }, outgoing.map(o => { const p = G.players[o.playerId]; if (!p) return null;
       const need = ['club_counter', 'club_accepted', 'player_counter'].includes(o.st);
       return h('div', { class: 'item chev', 'data-offer': o.id, onclick: () => go('/offer/' + o.id) }, h('div', { class: 'grow' }, h('div', { class: 't' }, p.name), h('div', { class: 's' }, `${clubName(p.clubId)} · ${line(o)}${o.respondOn && o.st === 'pending_club' ? ' · reply ' + fmtShort(o.respondOn) : ''}`)),
-        pill(ST[o.st] || o.st, stCls(o.st))); })) : empty('You have no active offers')));
+        pill(ST[o.st] || o.st, stCls(o.st))); })) : empty('You have no active offers', 'Find a target in the market and make an offer.', null, null, 'swap')));
   if (done.length) root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Closed offers'), h('div', { class: 'list' }, done.map(o => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, G.players[o.playerId]?.name || '?'), h('div', { class: 's' }, `${clubName(o.sellerId)} to ${clubName(o.buyerId)} · ${money(C.bidTotal(o.bid))}`)), pill(ST[o.st] || o.st, stCls(o.st)))))));
   const hist = (G.market.history || []).filter(t => c && (t.from === c.id || t.to === c.id)).slice(-8).reverse();
   if (hist.length) root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Recent deals'), h('div', { class: 'list' }, hist.map(t => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', { class: 't' }, t.name || G.players[t.playerId]?.name || '?'), h('div', { class: 's' }, `${t.from != null ? clubName(t.from) : 'Free'} to ${t.to != null ? clubName(t.to) : 'Free'} · ${t.date || ''}`)), h('b', null, t.fee ? fmtMoney(t.fee) : 'Free'))))));

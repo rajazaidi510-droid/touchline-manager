@@ -64,12 +64,12 @@ export function setTraining(G, playerId, attrs, by = 'user') {
   const list = [...new Set((attrs || []).filter(k => ATTR_KEYS.includes(k)))];
   if (!list.length) return clearTraining(G, playerId);
   if (list.length > MAX_FOCUS) return { ok: false, reason: 'too_many' };
-  const old = p.trainProg || {}; p.trainProg = {}; for (const k of list) p.trainProg[k] = old[k] || 0;
+  const pr = (p.trainProg ||= {}); for (const k of list) pr[k] = pr[k] || 0;   // progress of dropped attributes is kept (it decays weekly)
   p.training = { attrs: list, set: G.date, by };
   return { ok: true, info: trainingInfo(G, playerId) };
 }
 /** Remove the individual focus. */
-export function clearTraining(G, playerId) { const p = G.players[playerId]; if (!p) return { ok: false, reason: 'unknown_player' }; p.training = null; p.trainProg = {}; return { ok: true, info: trainingInfo(G, playerId) }; }
+export function clearTraining(G, playerId) { const p = G.players[playerId]; if (!p) return { ok: false, reason: 'unknown_player' }; p.training = null; return { ok: true, info: trainingInfo(G, playerId) }; }
 
 /** Staff pick: the weakest key attributes of his position (2..4 depending on age and headroom). */
 export function suggestAttrs(G, p, n = null) {
@@ -99,7 +99,9 @@ export function weekly(G) {
     }
   }
   for (const id in G.players) {
-    const p = G.players[id]; const t = p.training; if (!t) continue;
+    const p = G.players[id]; const t = p.training;
+    if (p.trainProg) { for (const k in p.trainProg) { if (t && t.attrs.includes(k)) continue; const v = p.trainProg[k] * 0.97; if (v < 0.02) delete p.trainProg[k]; else p.trainProg[k] = v; } }   // dropped attributes keep partial progress, decaying slowly
+    if (!t) continue;
     if (p.clubId == null || p.clubId !== uid) { p.training = null; p.trainProg = {}; continue; }
     const a = ageFast(p.born, G.date), cap = capacityPerWeek(G, p) * FOCUS_BONUS, per = cap / t.attrs.length;
     const prog = (p.trainProg ||= {}); let gained = 0;

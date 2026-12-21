@@ -8,7 +8,7 @@ import * as V from './valuation.js';
 import * as C from './contracts.js';
 import * as Y from './youth.js';
 import * as F from './finance.js';
-import { ageFast, pushMsg, pushNews, untilFor, yearsLeft, groupOf, GROUPS, REQUIRED, coarse, defaultYears, windowOpenOn, wageBill, movePlayer, removeFromClub } from './market_util.js';
+import { ageFast, syncTransferBudget as syncTB, pushMsg, pushNews, untilFor, yearsLeft, groupOf, GROUPS, REQUIRED, coarse, defaultYears, windowOpenOn, wageBill, movePlayer, removeFromClub } from './market_util.js';
 
 const ATT = 1.9;               // attempts per intended move (many fail)
 const LAMBDA = { playable: 3.3, hidden: 2.7, cupOnly: 2.3, pool: 2.0 };
@@ -20,10 +20,11 @@ const feeNice = v => v < 1e6 ? Math.round(v / 1e4) * 1e4 : v < 1e7 ? Math.round(
 export function windowOpen(G) { return windowOpenOn(G.date); }
 
 // ---------------- player pool index (cached per G) ----------------
-const IDX = new WeakMap();
+// The player index is stored in G.market.ix (saved with the game) and rebuilt on a fixed 28-day calendar grid, so a loaded game continues identically.
+const dayBucket = date => Math.floor(Date.parse(date + 'T00:00:00Z') / 86400000 / 28);
 function getIndex(G, force = false) {
-  let ix = IDX.get(G);
-  if (!force && ix && diffDays(ix.date, G.date) < 28 && diffDays(ix.date, G.date) >= 0) return ix;
+  let ix = G.market.ix;
+  if (!force && ix && ix.bucket === dayBucket(G.date)) return ix;
   const lists = {}; for (const g of GROUPS) lists[g] = [];
   const fa = []; const byClub = {};
   for (const id in G.players) {
@@ -36,10 +37,10 @@ function getIndex(G, force = false) {
   }
   const lvl = {};
   for (const cid in byClub) { const a = byClub[cid].sort((x, y) => y - x); let t = 0; const n = Math.min(11, a.length); for (let i = 0; i < n; i++) t += a[i]; lvl[cid] = t / Math.max(1, n); }
-  const out = { date: G.date, ids: {}, ovrs: {}, fa, lvl };
+  const out = { date: G.date, bucket: dayBucket(G.date), ids: {}, ovrs: {}, fa, lvl };
   for (const g of GROUPS) { lists[g].sort((a, b) => b[0] - a[0]); out.ids[g] = lists[g].map(x => x[1]); out.ovrs[g] = lists[g].map(x => x[0]); }
   fa.sort((a, b) => b[0] - a[0]);
-  IDX.set(G, out); return out;
+  G.market.ix = out; return out;
 }
 // indices [i0,i1) of a desc-sorted array with lo <= ovr <= hi
 function bandRange(arr, lo, hi) {
@@ -51,7 +52,7 @@ function bandRange(arr, lo, hi) {
 // ---------------- club analysis ----------------
 const AC = { G: null, date: null, map: new Map() };
 function analyse(G, c) {
-  if (AC.G !== G || AC.date == null || G.date < AC.date || diffDays(AC.date, G.date) >= 6) { AC.G = G; AC.date = G.date; AC.map = new Map(); }
+  if (AC.G !== G || AC.date !== G.date) { AC.G = G; AC.date = G.date; AC.map = new Map(); }
   let r = AC.map.get(c.id); if (r && r.size === c.playerIds.length) return r;
   r = analyse0(G, c); AC.map.set(c.id, r); return r;
 }
@@ -110,7 +111,19 @@ function announce(G, p, from, to, fee, type, extra = '') {
   const text = `${p.name} ${verb} ${to.name}${from ? ' from ' + from.name : ' on a free transfer'}${fee > 0 ? ' for ' + fmtMoney(fee) : ''}${extra}`;
   if (fee >= 1e7 || userLeague) pushNews(G, 'transfer', text, { playerId: p.id, fee });
   if (involvesUser) return; // callers push their own message for user deals
-  if (fee >= 4e7 || (userLeague && fee >= 1.5e7 && type !== 'loan')) pushMsg(G, { type: 'transfer_news', title: fee >= 4e7 ? `Big deal: ${p.name} to ${to.name}` : `${p.name} moves to ${to.name}`, body: text + '.' });
+  // Only blockbuster deals get their own message; the rest go into a weekly round-up (FM-style digest).
+  if (fee >= 8e7) pushMsg(G, { type: 'transfer_news', title: `Blockbuster: ${p.name} to ${to.name}`, body: text + '.' });
+  else if (fee >= 2.5e7 || (userLeague && fee >= 1e7 && type !== 'loan')) (G.market.digest ||= []).push({ text, fee, userLeague });
+}
+
+/** Flush the weekly transfer round-up into one inbox message. */
+function flushDigest(G) {
+  const d = G.market.digest; if (!d || !d.length) return;
+  d.sort((a, b) => b.fee - a.fee);
+  const lines = d.slice(0, 15).map(x => '• ' + x.text);
+  if (d.length > 15) lines.push(`…and ${d.length - 15} more in the news feed.`);
+  pushMsg(G, { type: 'transfer_news', title: `Transfer round-up: ${d.length} deal${d.length > 1 ? 's' : ''} this week`, body: lines.join('\n') });
+  G.market.digest = [];
 }
 
 /** Execute a permanent transfer or free signing (all checks done by caller). opts: {releaseClause, bid (Bid), terms (Terms)}. */
@@ -307,17 +320,26 @@ function bandOk(G, b, o) { const T = getIndex(G).lvl[b.id] ?? 60; return o >= T 
 
 /** Release a player to free agency (contract terminated). */
 export function release(G, p, c) {
+  if (p.loan) { // a loaned-in player cannot be released: he goes back to his parent club
+    const parent = G.clubs[p.loan.fromClubId]; inval(c, parent);
+    removeFromClub(G, p);
+    if (parent?.loanedOut) parent.loanedOut = parent.loanedOut.filter(x => x !== p.id);
+    p.loan = null;
+    if (parent) { p.clubId = parent.id; parent.playerIds.push(p.id); p.lastMove = G.date; return { ok: true, returned: true, reason: 'on_loan' }; }
+    p.clubId = null; p.contract = null; p.listed = false; return { ok: true };
+  }
   inval(c);
   removeFromClub(G, p); p.lastClubId = c ? c.id : p.lastClubId; p.clubId = null; p.contract = null; p.loan = null; p.listed = false;
   recordHistory(G, { playerId: p.id, name: p.name, from: c ? c.id : null, to: null, fee: 0, type: 'release', wage: 0 });
 }
 
 /** Top up small squads with free agents or generated youngsters. */
-function fillSquad(G, c, ix, minSize = 19) {
+function fillSquad0(G, c, ix, minSize = 19, minGK = 0) {
   let guard = 0;
-  while (c.playerIds.length < minSize && guard++ < 12) {
+  while ((c.playerIds.length < minSize || (minGK && analyse(G, c).byGroup.GK.length < minGK)) && guard++ < 16) {
     const an = analyse(G, c);
     let g = GROUPS[0], bestW = -1; for (const gg of GROUPS) { const w = REQUIRED[gg] - an.byGroup[gg].length + R.float(0, 0.5); if (w > bestW) { bestW = w; g = gg; } }
+    if (minGK && an.byGroup.GK.length < minGK) g = 'GK';
     let done = false;
     const [i0, i1] = bandRange(ix.ovrs[g], an.T - 14, an.T - 1);
     for (let k = 0; k < 24 && i1 > i0; k++) {
@@ -327,6 +349,23 @@ function fillSquad(G, c, ix, minSize = 19) {
     }
     if (!done) Y.createRegen(G, c, { group: g, fallbackFill: true });
   }
+}
+
+/** Top up a club's squad like an AI club would (free agents within the wage budget, else cheap youngsters): to `minSize` players incl. `minGK` goalkeepers. Returns the ids added. */
+export function fillSquad(G, clubId, { minSize = 20, minGK = 2 } = {}) {
+  const c = G.clubs[clubId]; if (!c) return [];
+  const before = new Set(c.playerIds);
+  fillSquad0(G, c, getIndex(G), Math.min(minSize, 39), minGK);
+  return c.playerIds.filter(id => !before.has(id));
+}
+/** Keep the user's squad playable: when the Director of Football is delegated, or in an emergency (under 16 players), fill up to 20 incl. 2 keepers. */
+function userSquadGuard(G) {
+  const uc = G.clubs[G.userClubId]; if (!uc) return;
+  const n = uc.playerIds.length, gk = uc.playerIds.reduce((t, id) => t + (G.players[id]?.pos === 'GK' ? 1 : 0), 0);
+  const emergency = n < 16 || (n < 18 && gk < 1), dof = !!G.delegation?.transfers;
+  if (!(emergency || (dof && (n < 20 || gk < 2)))) return;
+  const added = fillSquad(G, uc.id, { minSize: 20, minGK: 2 });
+  if (added.length) pushMsg(G, { type: 'transfer', title: emergency ? 'Squad emergency: players signed' : 'Director of Football: squad topped up', body: `${emergency ? 'Your squad had become too small to play. ' : ''}The club signed ${added.map(id => G.players[id]?.name).filter(Boolean).join(', ')} to bring the squad to ${uc.playerIds.length} players.` });
 }
 
 /** Incoming bid for one of the user's players; returns true if created. */
@@ -383,10 +422,12 @@ function loanBidForUserPlayer(G, p, uc, clubs) {
 
 /** Daily market tick: offers, window open/close, AI-to-AI transfers, squad maintenance. */
 export function daily(G) {
+  if (new Date(G.date + 'T00:00:00Z').getUTCDay() === 1) flushDigest(G);
   const m = G.market; m.offers ||= []; m.history ||= [];
   const open = windowOpen(G);
   processOffers(G, open);
   if (G.market.delegated?.length) processDelegated(G);
+  if (G.userClubId != null) userSquadGuard(G);
   if (G.delegation?.transfers && G.userClubId != null) for (const o of m.offers) if (o.direction === 'in' && o.status === 'pending_user' && G.players[o.playerId]) dofRespondIn(G, o, G.players[o.playerId]);
   if (open && !m.winOpen) { m.winOpen = true; getIndex(G, true); }
   if (!open && m.winOpen) { m.winOpen = false; closeWindow(G); }
@@ -401,7 +442,7 @@ export function daily(G) {
       const pAct = Math.min(0.9, (LAMBDA[kind] || 2) * mult * ATT * wt * (c.prestige >= 85 ? 0.95 : 1));
       if (R.next() < pAct) attemptBuy(G, c, ix);
       if (c.playerIds.length > (c.prestige >= 80 ? 31 : 29) && R.chance(0.1)) trimStep(G, c);
-      if (c.playerIds.length < 19 && R.chance(0.5)) fillSquad(G, c, ix);
+      if (c.playerIds.length < 19 && R.chance(0.5)) fillSquad0(G, c, ix);
     }
     // bids for the user's players
     const uc = G.userClubId != null ? G.clubs[G.userClubId] : null;
@@ -420,7 +461,7 @@ export function daily(G) {
   } else if (G.date.slice(8) === '15' || R.chance(0.02)) {
     // outside windows: only top up tiny squads with free agents
     let ix = null;
-    for (const c of clubs) if (c.playerIds.length < 17 && c.id !== G.userClubId) { ix ||= getIndex(G, true); fillSquad(G, c, ix, 18); }
+    for (const c of clubs) if (c.playerIds.length < 17 && c.id !== G.userClubId) { ix ||= getIndex(G, true); fillSquad0(G, c, ix, 18); }
   }
   return true;
 }
@@ -432,7 +473,7 @@ function closeWindow(G) {
   for (const c of clubList(G)) {
     if (c.id === G.userClubId) continue;
     let guard = 0; while (c.playerIds.length > 35 && guard++ < 12) if (!trimStep(G, c, true)) break;
-    if (c.playerIds.length < 18) fillSquad(G, c, ix, 19);
+    if (c.playerIds.length < 18) fillSquad0(G, c, ix, 19);
   }
   G.market.offers = G.market.offers.filter(o => !TERMINAL.has(o.status) || diffDays(o.updated || o.created, G.date) < 30);
 }
@@ -483,7 +524,7 @@ function clubResponseOut(G, o, p) {
 
 function loanResponseOut(G, o, p, buyer, seller) {
   const rank = squadRank(G, p), a = ageOf(p, G.date), val = p.value || 0;
-  const ask = Math.round(val * (a <= 23 ? 0.03 : 0.06));
+  const ask = Math.round(val * (a <= 23 ? 0.03 : 0.06) * (1 + Math.max(0, ovr(p) - 75) * 0.06));
   if (rank < 8 && !p.listed && !G.market.loanList.includes(p.id)) { o.status = 'rejected_club'; o.reason = 'key_player'; o.updated = G.date; msgOffer(G, o, `${seller.name} refuse to loan ${p.name}`, 'He is an important part of their squad.'); return; }
   if (o.fee < ask * 0.7) { o.status = 'rejected_club'; o.reason = 'too_low'; o.updated = G.date; msgOffer(G, o, `${seller.name} want more for the loan of ${p.name}`, `They expect around ${fmtMoney(ask)} and wages covered.`); return; }
   if ((o.wageShare ?? 1) < 0.5) { o.status = 'rejected_club'; o.reason = 'wage_share'; o.updated = G.date; msgOffer(G, o, `${seller.name} insist on wage cover`, `They want you to pay at least half of ${p.name}'s wages.`); return; }
@@ -520,6 +561,12 @@ function completeOffer(G, o, p, buyer) {
   if (buyer.playerIds.length >= 40) { o.status = 'failed'; o.reason = 'squad_full'; o.updated = G.date; return false; }
   if (o.type === 'loan') {
     const share = o.wageShare ?? 1;
+    if (buyer.id === G.userClubId) {
+      syncTB(G, buyer);
+      if (buyer.transferBudget < o.fee) { o.status = 'failed'; o.reason = 'budget'; o.updated = G.date; msgOffer(G, o, `Loan of ${p.name} collapsed`, `${buyer.name} cannot afford the loan fee any more.`); return false; }
+      if (wageBill(G, buyer) + (p.contract?.wage || 0) * share > buyer.wageBudget) { o.status = 'failed'; o.reason = 'wage_budget'; o.updated = G.date; msgOffer(G, o, `Loan of ${p.name} collapsed`, `His wages no longer fit your wage budget.`); return false; }
+    }
+    if (p.loan || p.clubId == null) { o.status = 'failed'; o.updated = G.date; return false; }
     executeLoan(G, p, buyer, o.fee, share, o.until || seasonEndDate(G));
   } else {
     if (buyer.transferBudget < o.fee + (o.bid?.instalments?.amount || 0)) { o.status = 'failed'; o.reason = 'budget'; o.updated = G.date; msgOffer(G, o, `Deal for ${p.name} collapsed`, `${buyer.name} cannot afford ${fmtMoney(o.fee)} any more.`); return false; }
@@ -582,6 +629,9 @@ export function makeOffer(G, { playerId, toClubId = G.userClubId, fee = 0, type 
   const p = G.players[playerId], buyer = G.clubs[toClubId];
   if (!p || !buyer) return { ok: false, reason: 'unknown' };
   if (G.userClubId == null) return { ok: false, reason: 'unemployed' };
+  for (const x of [fee, wage, years, wageShare]) if (x != null && !(typeof x === 'number' && Number.isFinite(x))) return { ok: false, reason: 'invalid' };
+  if (fee < 0 || (wage != null && wage <= 0)) return { ok: false, reason: 'invalid' };
+  wageShare = clamp(wageShare ?? 1, 0, 1);
   const a = ageOf(p, G.date);
   if (p.clubId == null) { // free agent
     return C.signFreeAgent(G, playerId, toClubId, { wage: wage ?? undefined, years: years ?? undefined });
@@ -593,10 +643,12 @@ export function makeOffer(G, { playerId, toClubId = G.userClubId, fee = 0, type 
   const userBuying = toClubId === G.userClubId, userSelling = p.clubId === G.userClubId;
   if (!userBuying && !userSelling) return { ok: false, reason: 'not_your_deal' };
   if (userBuying) {
+    syncTB(G, buyer);
     if (fee > buyer.transferBudget) return { ok: false, reason: 'budget' };
     if (buyer.playerIds.length >= 40) return { ok: false, reason: 'squad_full' };
-    const w = wage ?? V.wageDemand(G, p, buyer);
-    if (type !== 'loan' && wageBill(G, buyer) + w > buyer.wageBudget) return { ok: false, reason: 'wage_budget' };
+    if (type !== 'loan' && fee <= 0) return { ok: false, reason: 'too_low' };
+    const w = type === 'loan' ? (p.contract?.wage ?? V.wageDemand(G, p, buyer)) * wageShare : (wage ?? V.wageDemand(G, p, buyer));
+    if (wageBill(G, buyer) + w > buyer.wageBudget) return { ok: false, reason: 'wage_budget' };
   }
   const o = { id: G.nextIds.offer++, playerId, buyerId: toClubId, sellerId: p.clubId, fromClubId: toClubId, toClubId: p.clubId, direction: userBuying ? 'out' : 'sell', type, fee: Math.max(0, Math.round(fee)), wage: wage ?? (userBuying ? Math.round(V.wageDemand(G, p, buyer)) : null),
     years: years ?? defaultYears(a), wageShare: type === 'loan' ? wageShare : 1, releaseClause, until: type === 'loan' ? (until || seasonEndDate(G)) : null,
@@ -761,13 +813,35 @@ const nearMoney = v => (v < 1e5 ? Math.round(v / 1e3) * 1e3 : v < 1e6 ? Math.rou
 
 /** Build a Bid: {fee, instalments:{amount, months}, addOns:[{type, threshold, amount}], sellOn (0..50)}. */
 export function mkBid(fee = 0, x = {}) { return normBid({ fee, instalments: x.instalments, addOns: x.addOns, sellOn: x.sellOn }); }
-/** Sanitise a Bid (clamps ranges, drops invalid add-ons). */
-export function normBid(b = {}) {
-  const inst = b.instalments || {}; const amount = Math.max(0, Math.round(+inst.amount || 0));
-  const addOns = (Array.isArray(b.addOns) ? b.addOns : []).filter(x => x && ADDON_TYPES.includes(x.type) && +x.amount > 0).slice(0, 6)
-    .map(x => ({ type: x.type, threshold: Math.max(1, Math.round(+x.threshold || 1)), amount: Math.round(+x.amount) }));
-  return { fee: Math.max(0, Math.round(+b.fee || 0)), instalments: { amount, months: amount > 0 ? clamp(Math.round(+inst.months || 12), 1, 60) : 0 }, addOns, sellOn: clamp(Math.round(+b.sellOn || 0), 0, 50) };
+const ADDON_MAX = { apps: 75, goals: 30, intlCaps: 20, ucl: 1, league: 1 };
+const finite = (x, d = 0) => (typeof x === 'number' || (typeof x === 'string' && x.trim() !== '')) && Number.isFinite(+x) ? +x : d;
+/** True if a raw Bid is unusable (null, non-object, or numeric fields that are not finite numbers / are negative). */
+export function bidInvalid(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return true;
+  const bad = v => v !== undefined && v !== null && !(typeof v === 'number' && Number.isFinite(v));
+  if (bad(b.fee) || b.fee < 0 || bad(b.sellOn)) return true;
+  const inst = b.instalments;
+  if (inst != null) { if (typeof inst !== 'object' || bad(inst.amount) || bad(inst.months) || inst.amount < 0) return true; }
+  if (b.addOns != null) { if (!Array.isArray(b.addOns)) return true; for (const x of b.addOns) if (!x || typeof x !== 'object' || bad(x.amount) || bad(x.threshold) || x.amount < 0) return true; }
+  return false;
 }
+/** Sanitise a Bid (clamps ranges, drops invalid add-ons). */
+export function normBid(b) {
+  b = b && typeof b === 'object' ? b : {};
+  const inst = b.instalments && typeof b.instalments === 'object' ? b.instalments : {}; const amount = Math.max(0, Math.round(finite(inst.amount)));
+  const addOns = (Array.isArray(b.addOns) ? b.addOns : []).filter(x => x && ADDON_TYPES.includes(x.type) && finite(x.amount) > 0).slice(0, 6)
+    .map(x => ({ type: x.type, threshold: clamp(Math.round(finite(x.threshold, 1)), 1, ADDON_MAX[x.type]), amount: Math.round(finite(x.amount)) }));
+  return { fee: Math.max(0, Math.round(finite(b.fee))), instalments: { amount, months: amount > 0 ? clamp(Math.round(finite(inst.months, 12)), 1, 60) : 0 }, addOns, sellOn: clamp(Math.round(finite(b.sellOn)), 0, 50) };
+}
+/** Cap the add-ons of a Bid to 55% of the asking price in total (scaled down proportionally). */
+function capBid(G, p, bid) {
+  const ask = p.clubId != null ? V.askingPrice(G, p) : 0, lim = 0.55 * ask;
+  const tot = bid.addOns.reduce((t, x) => t + x.amount, 0);
+  if (tot > lim) { const k = tot > 0 ? lim / tot : 0; bid.addOns = bid.addOns.map(x => ({ ...x, amount: Math.round(x.amount * k) })).filter(x => x.amount > 0); }
+  return bid;
+}
+/** Money the buyer commits on a Bid for budget purposes: fee + instalments + likely value of add-ons. */
+function outlay(G, p, buyer, bid) { let v = bid.fee + (bid.instalments?.amount || 0); for (const ao of bid.addOns || []) v += ao.amount * addOnProb(G, p, buyer, ao); return v; }
 const scaleBid = (b, k) => normBid({ fee: feeNice(b.fee * k), instalments: { amount: feeNice((b.instalments?.amount || 0) * k), months: b.instalments?.months }, addOns: (b.addOns || []).map(x => ({ ...x, amount: feeNice(x.amount * k) })), sellOn: b.sellOn });
 /** Nominal total of a Bid (fee + instalments + all add-ons). */
 export const bidNominal = b => (b.fee || 0) + (b.instalments?.amount || 0) + (b.addOns || []).reduce((s, x) => s + x.amount, 0);
@@ -788,9 +862,9 @@ export function addOnProb(G, p, buyer, ao) {
   const gr = { ST: .42, LW: .26, RW: .26, CAM: .22, LM: .18, RM: .18, CM: .08, CDM: .04, CB: .05, GK: 0 }[p.pos] ?? .04;
   const thr = ao.threshold || 1;
   switch (ao.type) {
-    case 'apps': return clamp(sigmoid((eApps - thr) / (0.25 * eApps + 4)), 0.02, 0.97);
-    case 'goals': { const e = eApps * gr * (1 + (o - T) / 25); return e <= 0.01 ? 0.01 : clamp(sigmoid((e - thr) / (0.35 * e + 1.2)), 0.01, 0.95); }
-    case 'intlCaps': { const p0 = clamp((o - 68) / 16, 0.02, 0.9); return clamp(p0 / (1 + thr / 12) + Math.min(0.4, ((p.intl?.caps || 0) / Math.max(1, thr)) * 0.3), 0.02, 0.95); }
+    case 'apps': return thr > eApps * 1.5 ? 0 : clamp(sigmoid((eApps - thr) / (0.25 * eApps + 4)), 0, 0.97);
+    case 'goals': { const e = eApps * gr * (1 + (o - T) / 25); return e <= 0.01 || thr > e * 2.2 ? 0 : clamp(sigmoid((e - thr) / (0.35 * e + 1.2)), 0, 0.95); }
+    case 'intlCaps': { const p0 = clamp((o - 68) / 16, 0.02, 0.9); return clamp(p0 / (1 + thr / 12) + Math.min(0.4, ((p.intl?.caps || 0) / Math.max(1, thr)) * 0.3), 0, 0.95); }
     case 'ucl': return clamp(Math.pow(clamp((buyer.prestige - 62) / 30, 0.03, 0.9), 1.1), 0.03, 0.9);
     case 'league': return clamp((buyer.prestige - 80) / 25, 0.01, 0.5);
     default: return 0.1;
@@ -801,13 +875,14 @@ export function bidEff(G, p, bid, buyer) {
   const m = bid.instalments?.months || 0;
   let v = bid.fee + (bid.instalments?.amount || 0) * clamp(0.95 - 0.0045 * m, 0.8, 0.94);
   for (const ao of bid.addOns || []) v += ao.amount * addOnProb(G, p, buyer, ao);
-  if (bid.sellOn > 0) { const a = ageOf(p, G.date); v += bid.sellOn / 100 * (p.value || 0) * 0.35 * (a <= 23 ? 1 : a <= 27 ? 0.6 : 0.2); }
+  if (bid.sellOn > 0) { const a = ageOf(p, G.date); v += bid.sellOn / 100 * (p.value || 0) * 0.15 * (a <= 23 ? 1 : a <= 27 ? 0.5 : a <= 28 ? 0.15 : 0); }
   return v;
 }
 
 /** Stage-1 numbers for the bid screen: {value, asking, minAcceptable:null, maxFee, suggested:Bid, ...}. */
 export function bidTerms(G, playerId, buyerId = G.userClubId) {
   const p = G.players[playerId], buyer = G.clubs[buyerId]; if (!p) return null;
+  syncTB(G, buyer);
   const fa = p.clubId == null; const value = p.value || V.marketValue(G, p);
   const asking = fa ? 0 : V.askingPrice(G, p);
   const maxFee = fa ? 0 : Math.max(5e5, nearMoney(asking * 3));
@@ -823,16 +898,19 @@ function preBid(G, p, buyer, bid) {
   if (p.loan) return { ok: false, reason: 'on_loan' };
   if (G.market.offers.some(o => o.playerId === p.id && !TERMINAL.has(o.status) && o.direction !== 'in' && o.buyerId === buyer.id)) return { ok: false, reason: 'offer_exists' };
   if (buyer.playerIds.length >= 40) return { ok: false, reason: 'squad_full' };
-  if (bid.fee + bid.instalments.amount > buyer.transferBudget) return { ok: false, reason: 'budget' };
+  syncTB(G, buyer);
+  if (outlay(G, p, buyer, bid) > buyer.transferBudget) return { ok: false, reason: 'budget' };
   return { ok: true };
 }
 
 /** Stage 1: submit a club bid. Selling club answers next day (status club_accepted | club_counter | rejected_club). Returns {ok, offerId, reason}. */
 export function startTransferBid(G, playerId, bid, opts = {}) {
   const p = G.players[playerId]; const buyer = G.clubs[opts.toClubId ?? G.userClubId]; if (!p || !buyer) return { ok: false, reason: 'unknown' };
+  if (bidInvalid(bid)) return { ok: false, reason: 'invalid' };
   bid = normBid(bid);
   const fa = p.clubId == null;
   if (fa) bid = mkBid(0);
+  else { if (!(bid.fee > 0)) return { ok: false, reason: 'too_low' }; capBid(G, p, bid); }
   const pre = preBid(G, p, buyer, bid); if (!pre.ok) return pre;
   const o = { id: G.nextIds.offer++, playerId, buyerId: buyer.id, sellerId: p.clubId, fromClubId: buyer.id, toClubId: p.clubId, direction: 'out', type: 'transfer', v2: true, stage: 1,
     fee: bid.fee, bid, status: 'pending_club', created: G.date, updated: G.date, respondOn: G.date, round: 0, playerRound: 0, wage: null, years: null, delegated: opts.delegated ?? null };
@@ -856,9 +934,9 @@ function clubResponseV2(G, o, p) {
   let required = ask * Math.max(0.97, need || 0) * (1 + 0.06 * (hash01('bidmood', p.id, o.id) - 0.5));
   if (seller.balance < 0) required *= 0.94; if (seller.prestige >= 85) required *= 1.03;
   let eff = bidEff(G, p, bid, buyer);
-  const wantUp = 0.4 * required; if (bid.fee < wantUp) eff -= (wantUp - bid.fee) * 0.5;      // clubs dislike mostly-deferred money
+  const wantUp = 0.5 * required; if (bid.fee < wantUp) eff -= (wantUp - bid.fee) * 0.5;      // clubs dislike mostly-deferred money
   const ratio = eff / Math.max(1, required);
-  if (clause || ratio >= 1) {
+  if (clause || (ratio >= 1 && bid.fee >= 0.5 * required)) {
     o.status = 'club_accepted'; o.stage = 2; o.updated = G.date; o.expires = addDays(G.date, 10);
     msgFor(G, o, `${seller.name} accept your bid for ${p.name}`, `${seller.name} agreed ${describeBid(bid)}. Now negotiate personal terms with ${p.name}.`, true); return;
   }
@@ -871,7 +949,7 @@ function clubResponseV2(G, o, p) {
     const aoVal = addons.reduce((s, x) => s + x.amount * addOnProb(G, p, buyer, x), 0);
     const soVal = bid.sellOn > 0 ? bidEff(G, p, { ...bid, fee: 0, instalments: { amount: 0, months: 0 }, addOns: [] }, buyer) : 0;
     const instEff = inst * clamp(0.95 - 0.0045 * months, 0.8, 0.94);
-    let fee = feeNice(Math.max(bid.fee, T - instEff - aoVal - soVal));
+    let fee = feeNice(Math.max(bid.fee, 0.5 * required, T - instEff - aoVal - soVal));
     o.counterBid = normBid({ fee, instalments: { amount: inst, months }, addOns: addons, sellOn: bid.sellOn });
     o.counterFee = fee; o.status = 'club_counter'; o.updated = G.date; o.expires = addDays(G.date, 10);
     msgFor(G, o, `${seller.name} counter-offer for ${p.name}`, `${seller.name} want ${describeBid(o.counterBid)} for ${p.name} (you offered ${describeBid(bid)}).`, true); return;
@@ -884,8 +962,12 @@ export function reviseBid(G, offerId, bid) {
   const o = G.market.offers.find(x => x.id === offerId); if (!o || !o.v2 || o.direction !== 'out') return { ok: false, reason: 'unknown_offer' };
   if (o.status !== 'club_counter') return { ok: false, reason: 'not_awaiting_you', status: o.status };
   if ((o.round || 0) >= 4) { o.status = 'rejected_club'; o.reason = 'talks_ended'; return { ok: false, reason: 'negotiation_over' }; }
-  bid = normBid(bid); const buyer = G.clubs[o.buyerId];
-  if (bid.fee + bid.instalments.amount > buyer.transferBudget) return { ok: false, reason: 'budget' };
+  if (bidInvalid(bid)) return { ok: false, reason: 'invalid' };
+  bid = normBid(bid); const buyer = G.clubs[o.buyerId], pl = G.players[o.playerId];
+  if (!(bid.fee > 0) && pl?.clubId != null) return { ok: false, reason: 'too_low' };
+  if (pl) capBid(G, pl, bid);
+  syncTB(G, buyer);
+  if (pl ? outlay(G, pl, buyer, bid) > buyer.transferBudget : bid.fee + bid.instalments.amount > buyer.transferBudget) return { ok: false, reason: 'budget' };
   o.bid = bid; o.fee = bid.fee; o.status = 'pending_club'; o.respondOn = G.date; o.updated = G.date; o.counterBid = null;
   return { ok: true, offerId, respondOn: o.respondOn, status: o.status };
 }
@@ -894,8 +976,9 @@ export function reviseBid(G, offerId, bid) {
 export function acceptCounter(G, offerId) {
   const o = G.market.offers.find(x => x.id === offerId); if (!o || !o.v2 || o.direction !== 'out') return { ok: false, reason: 'unknown_offer' };
   if (o.status !== 'club_counter' || !o.counterBid) return { ok: false, reason: 'no_counter', status: o.status };
-  const buyer = G.clubs[o.buyerId], cb = o.counterBid;
-  if (cb.fee + cb.instalments.amount > buyer.transferBudget) return { ok: false, reason: 'budget' };
+  const buyer = G.clubs[o.buyerId], cb = o.counterBid, pl = G.players[o.playerId];
+  syncTB(G, buyer);
+  if ((pl ? outlay(G, pl, buyer, cb) : cb.fee + cb.instalments.amount) > buyer.transferBudget) return { ok: false, reason: 'budget' };
   o.bid = cb; o.fee = cb.fee; o.counterBid = null; o.status = 'club_accepted'; o.stage = 2; o.updated = G.date; o.expires = addDays(G.date, 10);
   return { ok: true, status: o.status, stage: 2 };
 }
@@ -904,7 +987,7 @@ function respondV2(G, o, action, arg, terms) {
   if (action === 'reject') { o.status = 'withdrawn'; o.updated = G.date; return { ok: true, status: o.status }; }
   if (o.status === 'club_counter') {
     if (action === 'accept') return acceptCounter(G, o.id);
-    if (action === 'counter') return reviseBid(G, o.id, arg && typeof arg === 'object' ? arg : mkBid(arg));
+    if (action === 'counter') return reviseBid(G, o.id, arg && typeof arg === 'object' ? arg : (typeof arg === 'number' && Number.isFinite(arg) ? mkBid(arg) : null));
   }
   if (o.status === 'player_counter' && action === 'accept' && o.counterTerms) { const r = proposeContract(G, o.id, o.counterTerms); return { ok: r.status === 'completed', ...r }; }
   if ((o.status === 'club_accepted' || o.status === 'player_counter') && action === 'counter' && terms) { const r = proposeContract(G, o.id, terms); return { ok: r.status === 'completed', ...r }; }
@@ -930,14 +1013,16 @@ export function contractDemand(G, playerId, clubId = G.userClubId) {
 
 /** Stage 2: propose personal terms after the club agreed. Returns {ok, status:'completed'|'player_counter'|'rejected_player', counter?: Terms, reason, round, maxRounds:3}. */
 export function proposeContract(G, offerId, terms) {
+  if (!C.termsValid(terms)) return { ok: false, status: 'error', reason: 'invalid' };
   const o = G.market.offers.find(x => x.id === offerId); if (!o || !o.v2 || o.direction !== 'out') return { ok: false, status: 'error', reason: 'unknown_offer' };
   if (o.status !== 'club_accepted' && o.status !== 'player_counter') return { ok: false, status: 'error', reason: 'not_stage_two', offerStatus: o.status };
   const p = G.players[o.playerId], buyer = G.clubs[o.buyerId]; if (!p || !buyer) return { ok: false, status: 'error', reason: 'unknown' };
   if (p.clubId !== o.sellerId) { o.status = 'failed'; return { ok: false, status: 'error', reason: 'player_gone' }; }
   if (p.clubId != null && !windowOpen(G)) { o.status = 'expired'; return { ok: false, status: 'error', reason: 'window_closed' }; }
   if (buyer.playerIds.length >= 40) return { ok: false, status: 'error', reason: 'squad_full' };
-  const dem = contractDemand(G, p.id, buyer.id), t = C.fullTerms(terms, dem.terms), bid = o.bid;
+  const dem = contractDemand(G, p.id, buyer.id), t = C.fullTerms(terms, dem.terms, { value: dem.value, wageRef: dem.terms.wage, agentMin: 0.5 * dem.terms.agentFee }), bid = o.bid;
   if (t.wage < dem.ranges.wage.min * 0.5) return { ok: false, status: 'error', reason: 'wage_invalid' };
+  syncTB(G, buyer);
   if (bid.fee + bid.instalments.amount > buyer.transferBudget) return { ok: false, status: 'error', reason: 'budget' };
   if (wageBill(G, buyer) + t.wage > buyer.wageBudget) return { ok: false, status: 'error', reason: 'wage_budget' };
   o.playerRound = (o.playerRound || 0) + 1; const round = o.playerRound; o.terms = t; o.updated = G.date;
@@ -973,7 +1058,7 @@ const ROLES_IDX = r => C.ROLES.indexOf(r);
 const REJ = { insulted: 'The offer was an insult and he has ended talks.', talks_broken: 'Talks have broken down after too many rounds.', wants_bigger_club: 'He does not want to join a club at your level.' };
 
 function completeV2(G, o, p, buyer, t, round) {
-  const bid = o.bid;
+  const bid = o.bid; syncTB(G, buyer);
   if (p.clubId != null && bid.fee + bid.instalments.amount > buyer.transferBudget) { o.status = 'failed'; o.reason = 'budget'; return { ok: false, status: 'error', reason: 'budget' }; }
   executeTransfer(G, p, buyer, bid.fee, t.wage, t.years, { releaseClause: t.releaseClause, bid, terms: t });
   o.status = 'completed'; o.updated = G.date; o.completedOn = G.date; o.wage = t.wage; o.years = t.years;
@@ -988,6 +1073,8 @@ const cost = b => b.fee + (b.instalments?.amount || 0) + 0.5 * (b.addOns || []).
 export function delegateTransfer(G, playerId, { maxFee = 0, maxWage = 0 } = {}) {
   const p = G.players[playerId]; if (!p) return { ok: false, reason: 'unknown_player' };
   if (G.userClubId == null) return { ok: false, reason: 'unemployed' };
+  if (typeof maxFee !== 'number' || typeof maxWage !== 'number' || !Number.isFinite(maxFee) || !Number.isFinite(maxWage) || maxFee < 0 || maxWage <= 0) return { ok: false, reason: 'invalid' };
+  if (p.loan) return { ok: false, reason: 'on_loan' };
   if (p.clubId === G.userClubId) return { ok: false, reason: 'own_player' };
   const list = (G.market.delegated ||= []);
   if (list.some(d => d.playerId === playerId && !d.done)) return { ok: false, reason: 'already_delegated' };
@@ -1005,7 +1092,9 @@ export function cancelDelegation(G, id) {
 /** Delegated negotiations (active first) for the UI. */
 export function listDelegations(G) { return (G.market.delegated || []).map(d => ({ ...d, playerName: G.players[d.playerId]?.name })); }
 
-function dofEnd(G, d, ok, title, body) { d.done = true; d.result = ok ? 'completed' : 'failed'; d.finished = G.date; pushMsg(G, { type: 'transfer', title: `Director of Football: ${title}`, body, action: { kind: 'offer', ref: d.offerId } }); }
+function dofEnd(G, d, ok, title, body) {
+  if (!ok && d.offerId != null) { const o = G.market.offers.find(x => x.id === d.offerId); if (o && !TERMINAL.has(o.status)) { o.status = 'withdrawn'; o.updated = G.date; } }
+  d.done = true; d.result = ok ? 'completed' : 'failed'; d.finished = G.date; pushMsg(G, { type: 'transfer', title: `Director of Football: ${title}`, body, action: { kind: 'offer', ref: d.offerId } }); }
 function processDelegated(G) {
   for (const d of G.market.delegated) {
     if (d.done) continue;
@@ -1016,13 +1105,14 @@ function processDelegated(G) {
 function stepDelegated(G, d) {
   const p = G.players[d.playerId], buyer = G.clubs[G.userClubId];
   if (!p || !buyer) return dofEnd(G, d, false, 'cancelled', 'The target is no longer available.');
-  const name = p.name;
+  const name = p.name; syncTB(G, buyer);
+  const lim = Math.min(d.maxFee, buyer.transferBudget, Math.max(0, buyer.balance));   // never spend cash the club does not have
   if (diffDays(d.started, G.date) > 25) { const o0 = G.market.offers.find(x => x.id === d.offerId); if (o0 && !TERMINAL.has(o0.status)) { o0.status = 'withdrawn'; } return dofEnd(G, d, false, `${name} talks dragged on`, `We could not finish the deal for ${name} in time.`); }
   let o = d.offerId != null ? G.market.offers.find(x => x.id === d.offerId) : null;
   if (!o) {
     const bt = bidTerms(G, p.id);
-    if (!bt.freeAgent && bt.asking * 0.75 > d.maxFee) return dofEnd(G, d, false, `${name} is too expensive`, `${p.clubId != null ? G.clubs[p.clubId].name : 'The club'} value ${name} at around ${fmtMoney(bt.asking)}, above your limit of ${fmtMoney(d.maxFee)}.`);
-    const fee = bt.freeAgent ? 0 : Math.min(d.maxFee, feeNice(bt.asking * 0.9));
+    if (!bt.freeAgent && bt.asking * 0.75 > lim) return dofEnd(G, d, false, `${name} is too expensive`, `${p.clubId != null ? G.clubs[p.clubId].name : 'The club'} value ${name} at around ${fmtMoney(bt.asking)}, above your limit of ${fmtMoney(lim)}.`);
+    const fee = bt.freeAgent ? 0 : Math.min(lim, feeNice(bt.asking * 0.9));
     const r = startTransferBid(G, p.id, mkBid(fee), { delegated: d.id });
     if (!r.ok) return dofEnd(G, d, false, `could not open talks for ${name}`, `Reason: ${r.reason}.`);
     d.offerId = r.offerId; o = G.market.offers.find(x => x.id === r.offerId);
@@ -1031,10 +1121,10 @@ function stepDelegated(G, d) {
     case 'pending_club': return;
     case 'club_counter': {
       const cb = o.counterBid;
-      if (cost(cb) <= d.maxFee) { acceptCounter(G, o.id); break; }
-      if (d.rounds >= 3) return dofEnd(G, d, false, `${name}: club wants too much`, `${G.clubs[o.sellerId]?.name} insist on ${describeBid(cb)}, over your limit of ${fmtMoney(d.maxFee)}.`);
-      const nf = Math.min(d.maxFee, feeNice((o.bid.fee + cost(cb)) / 2));
-      if (nf <= o.bid.fee) return dofEnd(G, d, false, `${name}: club wants too much`, `${G.clubs[o.sellerId]?.name} want ${describeBid(cb)}; our limit is ${fmtMoney(d.maxFee)}.`);
+      if (cost(cb) <= lim) { acceptCounter(G, o.id); break; }
+      if (d.rounds >= 3) return dofEnd(G, d, false, `${name}: club wants too much`, `${G.clubs[o.sellerId]?.name} insist on ${describeBid(cb)}, over your limit of ${fmtMoney(lim)}.`);
+      const nf = Math.min(lim, feeNice((o.bid.fee + cost(cb)) / 2));
+      if (nf <= o.bid.fee) return dofEnd(G, d, false, `${name}: club wants too much`, `${G.clubs[o.sellerId]?.name} want ${describeBid(cb)}; our limit is ${fmtMoney(lim)}.`);
       d.rounds++; reviseBid(G, o.id, mkBid(nf)); return;
     }
     case 'rejected_club': case 'withdrawn': case 'failed': case 'expired': return dofEnd(G, d, false, `${name} deal collapsed`, `${G.clubs[o.sellerId]?.name || 'The club'} turned us down (${o.reason || o.status}).`);
@@ -1048,6 +1138,7 @@ function stepDelegated(G, d) {
       const room = buyer.wageBudget - wageBill(G, buyer);
       const w = Math.min(t.wage, d.maxWage, room);
       if (w < t.wage * (i === 0 ? 0.6 : 0.85)) return dofEnd(G, d, false, `${name}: wage too high`, `${name} wants about €${t.wage.toLocaleString('en')} per week; your limit is €${Math.min(d.maxWage, Math.round(room)).toLocaleString('en')}.`);
+      if (o.bid.fee + t.agentFee + t.signingFee > buyer.balance) return dofEnd(G, d, false, `${name}: cannot afford`, `The club cannot cover the fee and agent costs for ${name} from its cash balance.`);
       const r = proposeContract(G, o.id, { ...t, wage: near50(w) });
       if (r.status === 'completed') return dofEnd(G, d, true, `signed ${name}`, `${name} joined for ${describeBid(o.bid)} on €${(o.wage || 0).toLocaleString('en')} per week until ${p.contract.until.slice(0, 4)}.`);
       if (r.status === 'player_counter') { t = r.counter; continue; }

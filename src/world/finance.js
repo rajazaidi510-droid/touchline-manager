@@ -2,7 +2,7 @@
 import { R } from '../core/rng.js';
 import { clamp, sum } from '../core/util.js';
 import { month, dayOfMonth } from '../core/date.js';
-import { pushMsg } from './market_util.js';
+import { pushMsg, syncTransferBudget } from './market_util.js';
 
 const WAGE_SHARE = 0.58;      // wage bill / revenue used by the data generator
 const OTHER_COST = 0.30;      // stadium, staff, youth, travel as share of revenue
@@ -53,7 +53,7 @@ export function wageBills(G) {
 
 /** Weekly finance tick (Mondays): wages, running costs, commercial income, TV installments, debt rules. */
 export function weekly(G) {
-  payPayables(G); checkClauses(G);
+  payPayables(G); checkClauses(G); checkPromises(G);
   const bills = wageBills(G);
   const payTv = (month(G.date) <= 5 || month(G.date) >= 8) && dayOfMonth(G.date) <= 7;
   const tvShares = payTv ? tvInstallments(G) : null;
@@ -73,6 +73,7 @@ export function weekly(G) {
       c.transferBudget = Math.min(c.transferBudget, cap);
       if (c.balance < -0.25 * rev) c.transferBudget = 0;
     }
+    if (c.id === G.userClubId) syncTransferBudget(G, c);
     const ownerFloor = -0.6 * rev;
     if (c.id !== G.userClubId && c.balance < ownerFloor) c.balance = Math.round(-0.25 * rev);   // AI owners inject cash
   }
@@ -104,7 +105,7 @@ export function payMerit(G, leagueId, rows) {
 
 /** Gate receipts and attendance for the home club of a played match. */
 export function onMatch(G, fixture, report) {
-  if (report) matchBonuses(G, fixture, report);
+  if (report) { matchBonuses(G, fixture, report); trackPromises(G, fixture, report); }
   const c = G.clubs[fixture.home]; if (!c) return null;
   const comp = G.comps[fixture.compId];
   if (fixture.neutral || !comp || comp.type === 'intercontinental') return null;
@@ -242,4 +243,35 @@ export function checkClauses(G) {
     if (open) keepIds.push(id);
   }
   G.market.clauseIds = keepIds; return paid;
+}
+
+// ---------------- promised squad role: playing time vs promise ----------------
+// A player signed with a role promise ('key'/'first'/'rotation') has contract.rg (club games since) and contract.ra (games he played).
+const PROMISE_SHARE = { key: 0.65, first: 0.5, rotation: 0.25 };
+function trackPromises(G, fixture, report) {
+  const uid = G.userClubId; if (uid == null || (fixture.home !== uid && fixture.away !== uid) || !report.minutes) return;
+  const c = G.clubs[uid]; if (!c) return;
+  for (const id of c.playerIds) {
+    const p = G.players[id]; const k = p?.contract; if (!k || !PROMISE_SHARE[k.role] || p.loan) continue;
+    if (k.signed && k.signed === G.date && !k.rg) { k.rg = 0; k.ra = 0; }
+    k.rg = (k.rg || 0) + 1; if (report.minutes[id] > 0) k.ra = (k.ra || 0) + 1;
+  }
+}
+/** Weekly: players promised a bigger role than they get complain, then grow unhappy and ask to leave. */
+function checkPromises(G) {
+  const uid = G.userClubId, c = uid != null ? G.clubs[uid] : null; if (!c) return;
+  for (const id of c.playerIds) {
+    const p = G.players[id]; const k = p?.contract; if (!k || !PROMISE_SHARE[k.role] || p.loan || (k.rg || 0) < 12) continue;
+    const share = (k.ra || 0) / k.rg, need = PROMISE_SHARE[k.role];
+    if (share >= need * 0.6) { if (k.roleBroken && share >= need * 0.8) { k.roleBroken = 0; if (p.unhappy) p.unhappy = false; } continue; }
+    const stage = k.roleBroken || 0;
+    if (stage === 0 && k.rg >= 15) {
+      k.roleBroken = 1; p.unhappy = true;
+      pushMsg(G, { type: 'contract', title: `${p.name} unhappy with playing time`, body: `${p.name} was promised a ${k.role === 'key' ? 'key' : k.role === 'first' ? 'first-team' : 'rotation'} role but has played only ${k.ra || 0} of ${k.rg} games. He is frustrated and will be hard to keep.`, action: { kind: 'player', ref: id } });
+    } else if (stage === 1 && k.rg >= 28) {
+      k.roleBroken = 2; p.unhappy = true; p.listed = true;
+      if (G.market.listed && !G.market.listed.includes(id)) G.market.listed.push(id);
+      pushMsg(G, { type: 'contract', title: `${p.name} requests a transfer`, body: `${p.name} feels the club broke its promise about his role (${k.ra || 0} of ${k.rg} games). He has asked to be allowed to leave.`, action: { kind: 'player', ref: id } });
+    }
+  }
 }

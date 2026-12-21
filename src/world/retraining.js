@@ -1,5 +1,5 @@
 // Position retraining: familiarity rises over weeks; can then become the primary position.
-import { diffDays } from '../core/date.js';
+import { diffDays, addDays } from '../core/date.js';
 import { clamp } from '../core/util.js';
 import { posSimilarity, POSITIONS, age as ageOf } from '../engine/ratings.js';
 import { pushMsg } from './market_util.js';
@@ -21,7 +21,7 @@ export function startRetrain(G, playerId, pos) {
   let known = 0; for (const q of POSITIONS) known += p.fam[q] ?? 0; // versatility: broad base of familiarities
   if (known / POSITIONS.length >= 9.5) weeks *= 0.9;
   weeks = clamp(Math.round(weeks), 2, 8);
-  p.retrain = { pos, start: G.date, days: weeks * 7, need: 18, from: p.fam[pos] ?? 0, phase: 1 };
+  p.retrain = { pos, start: G.date, days: weeks * 7, need: 18, from: p.fam[pos] ?? 0, phase: 1, clubId: p.clubId };
   (G.market.retrain ||= []).push(p.id);
   return { ok: true, weeks };
 }
@@ -38,7 +38,11 @@ export function daily(G) {
   const keep = [];
   for (const id of list) {
     const p = G.players[id]; if (!p || !p.retrain) continue;
-    const r = p.retrain; const t = diffDays(r.start, G.date) / r.days;
+    const r = p.retrain;
+    if (r.clubId === undefined) r.clubId = p.clubId;
+    if (r.clubId !== p.clubId) { p.retrain = null; continue; } // transferred, released or loaned out: programme ends
+    if (p.injury) { r.start = addDays(r.start, 1); keep.push(id); continue; } // no progress while injured
+    const t = diffDays(r.start, G.date) / r.days;
     if (t < 1) { p.fam[r.pos] = Math.round((r.from + (18 - r.from) * t) * 10) / 10; keep.push(id); continue; }
     if (r.phase === 1) {
       r.phase = 2; p.fam[r.pos] = 18;

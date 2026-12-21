@@ -1,5 +1,6 @@
 // App shell: router, top bar, tabs, boot.
 import { h, clear, toast } from './dom.js';
+import { icon } from './icons.js';
 import { S, go, userClub } from './ctx.js';
 import { continueGame, stopContinue, updateChrome, autosave, isRunning } from './actions.js';
 import { startScreen } from './start.js';
@@ -70,9 +71,11 @@ async function render() {
   if (!hit) { location.replace(S.G ? '#/home' : '#/start'); return; }
   const bare = hit[2] == null;
   document.getElementById('top').style.display = bare ? 'none' : '';
-  document.getElementById('tabs').style.display = bare ? 'none' : '';
-  document.getElementById('top').classList.toggle('sub', !hit[3]);
-  document.querySelectorAll('#tabs a').forEach(a => { const on = a.dataset.tab === hit[2]; a.classList.toggle('on', on); if (on) { const tb = document.getElementById('tabs'); tb.scrollTo({ left: Math.max(0, a.offsetLeft - (tb.clientWidth - a.offsetWidth) / 2) }); } });
+  const prim = TAB_PRIMARY[hit[2]];
+  document.getElementById('btabs').style.display = bare ? 'none' : '';
+  if (bare) document.getElementById('tabs').style.display = 'none'; else paintStrip(prim, hit[2]);
+  document.getElementById('top').classList.toggle('sub', !hit[3] && !SUBS[prim]?.some(x => x[2] === path) );
+  document.querySelectorAll('#btabs a').forEach(a => a.classList.toggle('on', a.dataset.ptab === prim));
   let node;
   try { node = await hit[1](...params.map(x => (x === '' ? undefined : x))); }
   catch (e) { console.error(e); node = h('div', { class: 'card' }, h('h3', null, 'Something went wrong'), h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', color: '#ff9a9a' } }, String(e && e.stack || e)), h('button', { class: 'btn block', onclick: () => go('/home') }, 'Go home')); }
@@ -83,8 +86,22 @@ async function render() {
   updateChrome();
 }
 
-const TABS = [['home', 'Home', '/home'], ['squad', 'Squad', '/squad'], ['tactics', 'Tactics', '/tactics'], ['training', 'Training', '/training'], ['matches', 'Matches', '/matches'], ['transfers', 'Transfers', '/transfers'],
-  ['inbox', 'Inbox', '/inbox'], ['comps', 'Competitions', '/comps'], ['finance', 'Finances', '/finance'], ['staff', 'Staff', '/staff'], ['calendar', 'Calendar', '/calendar'], ['more', 'More', '/more']];
+const PRIMARY = [['home', 'Home', '/home', 'home'], ['squad', 'Squad', '/squad', 'shirt'], ['tactics', 'Tactics', '/tactics', 'clipboard'], ['transfers', 'Transfers', '/transfers', 'swap'], ['more', 'More', '/more', 'more']];
+// sub-page strip under the header for sections that have sub-pages: [routeTab, label, path]
+const SUBS = {
+  home: [['home', 'Overview', '/home'], ['matches', 'Matches', '/matches'], ['comps', 'Competitions', '/comps'], ['calendar', 'Calendar', '/calendar']],
+  squad: [['squad', 'Squad', '/squad'], ['training', 'Training', '/training'], ['staff', 'Staff', '/staff']],
+  transfers: [['transfers', 'Market', '/transfers'], ['finance', 'Finances', '/finance']],
+};
+const TAB_PRIMARY = { home: 'home', inbox: 'home', matches: 'home', comps: 'home', calendar: 'home', squad: 'squad', training: 'squad', staff: 'squad', tactics: 'tactics', transfers: 'transfers', finance: 'transfers', more: 'more' };
+
+function paintStrip(prim, cur) {
+  const strip = document.getElementById('tabs'); const subs = SUBS[prim];
+  if (!subs) { strip.style.display = 'none'; return; }
+  strip.style.display = '';
+  clear(strip);
+  subs.forEach(([k, l, p]) => strip.appendChild(h('a', { href: '#' + p, 'data-tab': k, class: k === cur ? 'on' : '' }, l)));
+}
 
 function shell() {
   const app = document.getElementById('app');
@@ -92,20 +109,23 @@ function shell() {
   let pressT = null, longFired = false;
   const cont = h('div', { class: 'cont' },
     h('button', { id: 'btn-continue', onclick: () => { if (longFired) { longFired = false; return; } isRunning() ? stopContinue() : continueGame(); },
-      onpointerdown: () => { longFired = false; pressT = setTimeout(() => { longFired = true; timeMenu(); }, 520); }, onpointerup: () => clearTimeout(pressT), onpointerleave: () => clearTimeout(pressT), onpointercancel: () => clearTimeout(pressT), oncontextmenu: e => e.preventDefault() }, 'Continue ▸'),
-    h('button', { class: 'cm', id: 'btn-time', 'aria-label': 'Time options', onclick: () => timeMenu() }, '▾'));
+      onpointerdown: () => { longFired = false; pressT = setTimeout(() => { longFired = true; timeMenu(); }, 520); }, onpointerup: () => clearTimeout(pressT), onpointerleave: () => clearTimeout(pressT), onpointercancel: () => clearTimeout(pressT), oncontextmenu: e => e.preventDefault() }, 'Continue'),
+    h('button', { class: 'cm', id: 'btn-time', 'aria-label': 'Time options', onclick: () => timeMenu() }, icon('chev', 14, 'rot')));
+  const bell = h('button', { class: 'hbtn', id: 'btn-inbox', 'aria-label': 'Inbox', onclick: () => go('/inbox') }, icon('bell', 21), h('i', { class: 'dot', id: 'dot-inbox', hidden: true }));
   app.append(
     h('header', { class: 'top', id: 'top', style: { display: 'none' } },
-      h('button', { class: 'back', 'aria-label': 'Back', onclick: () => (history.length > 1 ? history.back() : go('/home')) }, '‹'),
+      h('button', { class: 'back', 'aria-label': 'Back', onclick: () => (history.length > 1 ? history.back() : go('/home')) }, icon('back', 22)),
+      h('span', { id: 'top-crest', class: 'tcrest' }),
       h('div', { class: 'club' }, h('b', { id: 'top-name' }, 'Touchline Manager'), h('span', { id: 'top-sub' }, '')),
-      cont),
-    h('nav', { class: 'tabs', id: 'tabs', style: { display: 'none' } }, TABS.map(([k, l, p]) => {
-      const a = h('a', { href: '#' + p, 'data-tab': k }, l);
-      if (k === 'inbox' || k === 'transfers') a.appendChild(h('i', { class: 'dot', hidden: true }));
-      return a;
-    })),
+      bell, cont),
+    h('nav', { class: 'tabs', id: 'tabs', style: { display: 'none' } }),
     h('div', { class: 'progress', id: 'progress' }, h('span', { class: 'grow' }, ''), h('button', { class: 'btn sm', onclick: stopContinue }, 'Stop')),
-    h('main', { id: 'view' }));
+    h('main', { id: 'view' }),
+    h('nav', { class: 'btabs', id: 'btabs', style: { display: 'none' } }, PRIMARY.map(([k, l, p, ic]) => {
+      const a = h('a', { href: '#' + p, 'data-ptab': k }, icon(ic, 22), h('span', null, l));
+      if (k === 'transfers') a.appendChild(h('i', { class: 'dot', hidden: true }));
+      return a;
+    })));
 }
 
 function boot() {

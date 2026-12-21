@@ -81,12 +81,28 @@ export function termRanges(wage, value) {
   };
 }
 const nz = (x, d = 0) => (Number.isFinite(+x) && x != null ? +x : d);
-/** Normalise any partial terms object to a full Terms. */
-export function fullTerms(t = {}, base = {}) {
-  const o = { wage: nz(t.wage, base.wage ?? 0), years: clamp(Math.round(nz(t.years, base.years ?? 3)), 1, 5), signingFee: Math.max(0, nz(t.signingFee, base.signingFee ?? 0)), loyaltyBonus: Math.max(0, nz(t.loyaltyBonus, base.loyaltyBonus ?? 0)),
-    appearanceFee: Math.max(0, nz(t.appearanceFee, base.appearanceFee ?? 0)), goalBonus: Math.max(0, nz(t.goalBonus, base.goalBonus ?? 0)), cleanSheetBonus: Math.max(0, nz(t.cleanSheetBonus, base.cleanSheetBonus ?? 0)),
-    releaseClause: t.releaseClause === undefined ? (base.releaseClause ?? null) : (t.releaseClause ? Math.round(t.releaseClause) : null), agentFee: Math.max(0, nz(t.agentFee, base.agentFee ?? 0)), role: ROLES.includes(t.role) ? t.role : (base.role || 'first') };
+const TERM_NUM = ['wage', 'years', 'signingFee', 'loyaltyBonus', 'appearanceFee', 'goalBonus', 'cleanSheetBonus', 'agentFee'];
+/** True if `t` is a usable Terms object: an object whose numeric fields (when given) are finite numbers. */
+export function termsValid(t) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return false;
+  for (const k of TERM_NUM) if (t[k] !== undefined && t[k] !== null && !(typeof t[k] === 'number' && Number.isFinite(t[k]))) return false;
+  if (t.releaseClause !== undefined && t.releaseClause !== null && !(typeof t.releaseClause === 'number' && Number.isFinite(t.releaseClause))) return false;
+  return true;
+}
+/** Normalise any partial terms object to a full Terms, clamped to the slider ranges. opts: {value (player value), wageRef (demanded wage), agentMin}. */
+export function fullTerms(t, base = {}, opts = {}) {
+  t = t && typeof t === 'object' ? t : {};
+  const ref = Math.max(100, nz(opts.wageRef, base.wage ?? t.wage ?? 0)), value = Math.max(0, nz(opts.value, 0));
+  const R_ = termRanges(ref, value);
+  const cap = (x, k) => clamp(x, R_[k].min, R_[k].max);
+  const o = { wage: Math.min(nz(t.wage, base.wage ?? 0), R_.wage.max), years: clamp(Math.round(nz(t.years, base.years ?? 3)), 1, 5),
+    signingFee: cap(nz(t.signingFee, base.signingFee ?? 0), 'signingFee'), loyaltyBonus: cap(nz(t.loyaltyBonus, base.loyaltyBonus ?? 0), 'loyaltyBonus'),
+    appearanceFee: cap(nz(t.appearanceFee, base.appearanceFee ?? 0), 'appearanceFee'), goalBonus: cap(nz(t.goalBonus, base.goalBonus ?? 0), 'goalBonus'), cleanSheetBonus: cap(nz(t.cleanSheetBonus, base.cleanSheetBonus ?? 0), 'cleanSheetBonus'),
+    releaseClause: null, agentFee: clamp(nz(t.agentFee, base.agentFee ?? 0), Math.min(R_.agentFee.max, Math.max(0, nz(opts.agentMin, 0))), R_.agentFee.max), role: ROLES.includes(t.role) ? t.role : (base.role || 'first') };
+  const rcRaw = t.releaseClause === undefined ? (base.releaseClause ?? null) : t.releaseClause;
+  if (rcRaw && Number.isFinite(+rcRaw) && +rcRaw > 0) o.releaseClause = value > 0 ? Math.round(clamp(+rcRaw, R_.releaseClause.min, R_.releaseClause.max)) : Math.round(+rcRaw);
   o.wage = Math.round(o.wage);
+  for (const k of ['signingFee', 'loyaltyBonus', 'appearanceFee', 'goalBonus', 'cleanSheetBonus', 'agentFee']) o[k] = Math.round(o[k]);
   return o;
 }
 
@@ -119,11 +135,15 @@ export function renewalDemand(G, playerId) {
 /** Offer a new contract (Terms: wage, years, releaseClause, bonuses, role); up to 3 rounds. Returns {accepted, counter?: Terms, reason}. */
 export function offerRenewal(G, playerId, offer = {}) {
   const p = G.players[playerId]; if (!p || p.clubId == null) return { accepted: false, reason: 'no_player' };
+  if (!termsValid(offer)) return { accepted: false, reason: 'invalid' };
+  if (p.loan) return { accepted: false, reason: 'on_loan' };
   const demand = renewalDemand(G, playerId);
   const neg = (G.market.neg ||= {}); const n = (neg[playerId] ||= { round: 0, lockedUntil: null, counter: null });
   if (n.lockedUntil && n.lockedUntil > G.date) return { accepted: false, reason: 'talks_suspended', until: n.lockedUntil };
-  const terms = fullTerms(offer, { ...demand, releaseClause: null, signingFee: 0, agentFee: 0 });
+  const terms = fullTerms(offer, { ...demand, releaseClause: null, signingFee: 0, agentFee: 0 }, { value: p.value || V.marketValue(G, p), wageRef: demand.wage, agentMin: offer.agentFee !== undefined ? 0.5 * (demand.agentFee || 0) : 0 });
+  if (offer.agentFee === undefined) terms.agentFee = 0;
   let { wage, years, releaseClause } = terms;
+  { const uc0 = G.clubs[p.clubId]; if (uc0 && terms.wage > p.contract.wage && wageBill(G, uc0) - p.contract.wage + terms.wage > uc0.wageBudget) return { accepted: false, reason: 'wage_budget' }; }
   if (!demand.willing) {
     if (packageWeekly(terms, p.pos) >= demand.wage * 1.8) { /* money talks, but only a ridiculous offer */ }
     else { n.lockedUntil = addDays(G.date, 60); p.unhappy = true; return { accepted: false, reason: demand.reason || 'wants_to_leave' }; }
@@ -174,9 +194,11 @@ export function freeAgentDemand(G, playerId, clubId) {
 
 /** Sign a free agent: terms {wage, years}. Returns {ok, reason, counter?}. */
 export function signFreeAgent(G, playerId, clubId, terms = {}) {
+  terms = terms || {};
   const p = G.players[playerId], c = G.clubs[clubId];
   if (!p || !c) return { ok: false, reason: 'unknown' };
-  if (p.clubId != null) return { ok: false, reason: 'not_free_agent' };
+  if (p.clubId != null || p.contract || p.loan) return { ok: false, reason: 'not_free_agent' };
+  if (terms && typeof terms === 'object' && ((terms.wage != null && !(Number.isFinite(terms.wage) && terms.wage > 0)) || (terms.years != null && !Number.isFinite(terms.years)))) return { ok: false, reason: 'invalid' };
   if (c.playerIds.length >= 40) return { ok: false, reason: 'squad_full' };
   const d = freeAgentDemand(G, playerId, clubId);
   if (!d.willing) return { ok: false, reason: d.reason };
@@ -339,6 +361,7 @@ export function expire(G) {
     if (p.loan && p.loan.until < date) {
       const parent = G.clubs[p.loan.fromClubId];
       removeFromClub(G, p); p.loan = null;
+      if (parent?.loanedOut) parent.loanedOut = parent.loanedOut.filter(x => x !== p.id);
       if (parent && p.contract.until >= date) { p.clubId = parent.id; parent.playerIds.push(p.id); }
       else { p.clubId = null; }
       if (p.clubId != null) continue;

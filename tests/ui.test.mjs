@@ -13,6 +13,7 @@ const srv = await serve(PORT);
 const browser = await chromium.launch();
 const dev = devices['iPhone 14'];
 const ctx = await browser.newContext({ ...dev, deviceScaleFactor: 2 });
+await ctx.addInitScript(() => { try { if (!sessionStorage.getItem('tour_test')) localStorage.setItem('tl_tour_v1', '1'); } catch {} });
 const page = await ctx.newPage();
 const errors = [];
 page.on('pageerror', e => errors.push('pageerror: ' + e.message));
@@ -29,6 +30,7 @@ const noOverflow = async name => {
   const r = await page.evaluate(() => { const v = document.getElementById('view'); return { vs: v.scrollWidth, vc: v.clientWidth, ds: document.documentElement.scrollWidth, iw: window.innerWidth }; });
   ok(r.vs <= r.vc + 1 && r.ds <= r.iw + 1, `no horizontal overflow on ${name} (${r.vs}/${r.vc})`);
 };
+const closeOv = () => page.evaluate(() => document.querySelectorAll('body > .ov').forEach(o => o.remove()));
 const waitIdle = async (ms = 180000) => { await page.waitForFunction(() => { const b = document.getElementById('btn-continue'); return b && b.textContent !== 'Stop'; }, null, { timeout: ms }); await page.waitForTimeout(200); };
 
 await step('start screen', async () => {
@@ -131,7 +133,7 @@ await step('two-stage negotiation', async () => {
   const oid = page.url().split('/offer/')[1];
   let status = null;
   for (let i = 0; i < 6; i++) {
-    await page.click('#btn-continue'); await page.waitForTimeout(500); await waitIdle();
+    await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(500); await waitIdle();
     status = await page.evaluate(id => { const o = window.__touchline.G.market.offers.find(x => String(x.id) === id); return o && o.status; }, oid);
     if (status && status !== 'pending_club') break;
   }
@@ -177,28 +179,31 @@ await step('stop button halts a long skip', async () => {
   await page.evaluate(() => { const g = window.__touchline.G; g.inbox.forEach(m => { m.read = true; m.urgent = false; }); g.pendingOpen = null; });
   await go('/calendar'); const d0 = (await G()).date;
   await page.evaluate(() => { const i = document.getElementById('inp-date'); });
-  const target = await page.evaluate(() => { const g = window.__touchline.G; const d = new Date(g.date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 90); return d.toISOString().slice(0, 10); });
-  await page.fill('#inp-date', target); await page.waitForTimeout(300); await page.click('#btn-holiday-date'); await page.waitForSelector('#skip-stop'); await page.click('#skip-stop');
+  const target = await page.evaluate(() => { const g = window.__touchline.G; const d = new Date(g.date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 30); return d.toISOString().slice(0, 10); });
+  await page.click('[data-quick="+1 month"]'); await page.waitForTimeout(300); await page.click('#btn-holiday-date'); await page.waitForSelector('#skip-stop'); await page.click('#skip-stop');
   await page.waitForSelector('#btn-summary-ok', { timeout: 60000 }); const d1 = (await G()).date; ok(d1 < target, `stopped early at ${d1} (target ${target})`); await shot('64-stopped'); await page.click('#btn-summary-ok'); await page.waitForTimeout(300);
 });
 await step('urgent inbox auto-opens', async () => {
   await go('/home');
   const id = await page.evaluate(() => { const g = window.__touchline.G; const id = g.nextIds.msg++; g.inbox.push({ id, date: g.date, type: 'board', title: 'Test: board wants a word', body: 'The board needs an answer.\n\nPlease respond.', read: false, urgent: true }); g.pendingOpen = id; return id; });
-  await page.click('#btn-continue'); await page.waitForTimeout(800);
+  await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(800);
   ok(new RegExp('/msg/' + id + '$').test(page.url()), 'Continue opens the urgent message directly'); await shot('70-urgent-message');
   ok(await page.isVisible('#msg-actions'), 'message has action buttons');
   await page.click('#btn-msg-ok'); await page.waitForTimeout(400);
   // game stop via advanceDay: unread urgent from the engine
   await page.evaluate(() => { const g = window.__touchline.G; const id = g.nextIds.msg++; g.inbox.push({ id, date: g.date, type: 'board', title: 'Second urgent', body: 'x', read: false, urgent: true }); });
-  await page.click('#btn-continue'); await page.waitForTimeout(600);
+  await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(600);
   ok(/\/msg\//.test(page.url()), 'second urgent message opens too');
   await page.click('#btn-msg-ok'); await page.waitForTimeout(300);
 });
 await step('continue to match day + match + report', async () => {
   await go('/home');
-  for (let i = 0; i < 14; i++) { await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/matchday/.test(page.url())) break; if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
+  for (let i = 0; i < 14; i++) { await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/matchday/.test(page.url())) break; if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
   if (/matchday/.test(page.url())) {
     ok(true, 'reached match day'); await shot('80-matchday'); await noOverflow('matchday');
+    if (await page.isDisabled('#btn-play')) { const fx = await page.$('text=Fix lineup'); if (fx) { await fx.click(); await page.waitForTimeout(500); } }
+    if (await page.isDisabled('#btn-play')) { await page.click('#btn-edit-tactics'); await page.waitForSelector('#btn-auto'); await page.click('#btn-auto'); await page.waitForTimeout(500); await go('/matchday/' + (await page.evaluate(() => Object.values(window.__touchline.G.fixtures).find(f => !f.result && f.date === window.__touchline.G.date && (f.home === window.__touchline.G.userClubId || f.away === window.__touchline.G.userClubId))?.id))); }
+    ok(!(await page.isDisabled('#btn-play')), 'Play Match enabled once the lineup is valid');
     await page.click('#btn-play'); await page.waitForSelector('#report', { timeout: 60000 }); await page.waitForTimeout(1200); await shot('81-report-live');
     await page.click('#btn-skip').catch(() => {}); await page.waitForTimeout(300); await shot('82-report'); await noOverflow('report');
     await page.evaluate(() => document.getElementById('view').scrollTo(0, 900)); await shot('83-report-mid');
@@ -207,8 +212,8 @@ await step('continue to match day + match + report', async () => {
 await step('delegated match day shows assistant card', async () => {
   await page.evaluate(() => { window.__touchline.G.delegation.matches = true; });
   await go('/home');
-  for (let i = 0; i < 14 && !/matchday/.test(page.url()); i++) { await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
-  if (/matchday/.test(page.url())) { ok(await page.isVisible('#assistant-card'), 'assistant card on match day'); await shot('84-matchday-delegated'); await page.click('#btn-takeover'); await page.waitForTimeout(300); ok(await page.isVisible('#btn-edit-tactics'), 'take over restores lineup controls'); }
+  for (let i = 0; i < 14 && !/matchday/.test(page.url()); i++) { await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
+  if (/matchday/.test(page.url())) { ok(await page.isVisible('#assistant-card'), 'assistant card on match day'); await shot('84-matchday-delegated'); await closeOv(); await page.click('#btn-takeover'); await page.waitForTimeout(300); ok(await page.isVisible('#btn-edit-tactics'), 'take over restores lineup controls'); }
   else skip('no match day reached');
   await page.evaluate(() => { window.__touchline.G.delegation.matches = false; });
 });

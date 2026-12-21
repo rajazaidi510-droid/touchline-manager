@@ -7,7 +7,7 @@ import { famCls } from './player.js';
 import { fitCls } from './squad.js';
 
 const ts = { tab: 'ip', sel: null };
-const SNAP = 2.5;
+const SNAP = 2.5, SWAP_R = 5, FREE_R = 10;
 
 export function getTactic() {
   const G = S.G, c = userClub(); if (!c) return null;
@@ -114,7 +114,7 @@ function bindDrags(t, pitch, tokens, bench) {
       const [px, py] = pct(e); const sx = clampN(snap(px), 3, 97), sy = clampN(snap(py), 3, 97);
       tok.style.left = sx + '%'; tok.style.top = sy + '%';
       // highlight a token we would swap with
-      let near = -1; tokens.forEach((o, k) => { if (k === i) return; const ox = parseFloat(o.style.left), oy = parseFloat(o.style.top); if (Math.hypot(ox - sx, (oy - sy) * 1.15) < 7) near = k; });
+      let near = -1; tokens.forEach((o, k) => { if (k === i) return; const ox = parseFloat(o.style.left), oy = parseFloat(o.style.top); if (Math.hypot(ox - sx, (oy - sy) * 1.15) < SWAP_R) near = k; });
       if (near !== st.near) { if (st.near >= 0) tokens[st.near].classList.remove('target'); if (near >= 0) tokens[near].classList.add('target'); st.near = near; }
       const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.bchip[data-bench]');
       bench.querySelectorAll('.bchip').forEach(b => b.classList.toggle('target', b === over));
@@ -127,25 +127,42 @@ function bindDrags(t, pitch, tokens, bench) {
       const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.bchip[data-bench]');
       if (over) { assign(t, i, +over.dataset.bench); rerender(); return; }
       if (s0.near >= 0) { const a = t.lineup[i]; t.lineup[i] = t.lineup[s0.near]; t.lineup[s0.near] = a; rerender(); return; }
-      const [px, py] = pct(e); const x = clampN(snap(px), 3, 97), y = clampN(snap(100 - py), 3, 97);
-      moveSlot(t, i, x, y); rerender();
+      const [px, py] = pct(e);
+      // what you see is what is stored: use the displayed range, then nudge off any occupied spot
+      const gkZone = py > 90;
+      let cx = clampN(snap(px), 4, 96), cy = clampN(snap(py), 5, 90);
+      const others = tokens.map((o, k) => (k === i ? null : [parseFloat(o.style.left), parseFloat(o.style.top)])).filter(Boolean);
+      const free = (a, b) => others.every(([ox, oy]) => Math.hypot(ox - a, (oy - b) * 1.15) >= FREE_R);
+      if (!free(cx, cy)) {
+        let best = null;
+        for (let r = SNAP; r <= 24 && !best; r += SNAP) for (let a = 0; a < 16; a++) {
+          const nx = clampN(snap(cx + Math.cos(a * Math.PI / 8) * r), 4, 96), ny = clampN(snap(cy + Math.sin(a * Math.PI / 8) * r / 1.15), 5, 90);
+          if (free(nx, ny)) { const d = Math.hypot(nx - cx, ny - cy); if (!best || d < best.d) best = { x: nx, y: ny, d }; }
+        }
+        if (best) { cx = best.x; cy = best.y; }
+      }
+      moveSlot(t, i, cx, gkZone && cy >= 90 ? clampN(100 - py, 3, 9) : 100 - cy); rerender();
     };
     tok.addEventListener('pointerup', end); tok.addEventListener('pointercancel', end);
   });
   bench.querySelectorAll('.bchip[data-bench]').forEach(chip => {
+    // touch-action:pan-x keeps the strip scrollable; a drag starts after a ~180ms hold or a vertical pull
     let st = null, ghost = null;
-    chip.addEventListener('pointerdown', e => { if (e.button > 0) return; st = { x: e.clientX, y: e.clientY, moved: false, id: e.pointerId, t0: Date.now() }; });
+    const startDrag = e => { st.moved = true; try { chip.setPointerCapture(e.pointerId); } catch {} const p = G.players[+chip.dataset.bench]; ghost = h('div', { class: 'ghost-d' }, p ? short(p).slice(0, 5) : ''); document.body.appendChild(ghost); pitch.classList.add('dragging'); };
+    chip.addEventListener('pointerdown', e => { if (e.button > 0) return; st = { x: e.clientX, y: e.clientY, moved: false, armed: false, id: e.pointerId }; st.timer = setTimeout(() => { if (st) st.armed = true; }, 180); });
+    chip.addEventListener('touchmove', e => { if (st && (st.armed || st.moved) && e.cancelable) e.preventDefault(); }, { passive: false });
     const mv = e => {
       if (!st || e.pointerId !== st.id) return;
-      if (!st.moved && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 9 && Math.abs(e.clientY - st.y) > Math.abs(e.clientX - st.x) * 0.6) { st.moved = true; try { chip.setPointerCapture(e.pointerId); } catch {} const p = G.players[+chip.dataset.bench]; ghost = h('div', { class: 'ghost-d' }, p ? short(p).slice(0, 5) : ''); document.body.appendChild(ghost); pitch.classList.add('dragging'); }
+      const dx = Math.abs(e.clientX - st.x), dy = Math.abs(e.clientY - st.y);
+      if (!st.moved && ((st.armed && Math.hypot(dx, dy) > 4) || (dy > 9 && dy > dx * 0.6))) startDrag(e);
       if (st.moved && ghost) { ghost.style.left = e.clientX + 'px'; ghost.style.top = e.clientY + 'px'; tokens.forEach(o => o.classList.remove('target')); const over = elUnder(e, tokens); if (over) over.classList.add('target'); }
     };
     const up = e => {
       if (!st || e.pointerId !== st.id) return;
-      const s0 = st; st = null; pitch.classList.remove('dragging'); if (ghost) { ghost.remove(); ghost = null; }
+      const s0 = st; st = null; clearTimeout(s0.timer); pitch.classList.remove('dragging'); if (ghost) { ghost.remove(); ghost = null; }
       tokens.forEach(o => o.classList.remove('target'));
+      if (e.type === 'pointercancel') return;   // the browser took the gesture (strip scroll)
       if (!s0.moved) { const pid = +chip.dataset.bench; confirmSheet('Remove from bench?', (G.players[pid]?.name || '') + ' will leave the bench.', 'Remove', () => { t.bench = t.bench.filter(x => x !== pid); rerender(); }); return; }
-      if (e.type === 'pointercancel') return;
       const tok = elUnder(e, tokens); if (tok) { assign(t, +tok.dataset.slot, +chip.dataset.bench); rerender(); }
     };
     chip.addEventListener('pointermove', mv); chip.addEventListener('pointerup', up); chip.addEventListener('pointercancel', up);

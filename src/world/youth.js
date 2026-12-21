@@ -116,10 +116,23 @@ export function intake(G) {
     if (c.playerIds.length < 22 && k === 0) k = 1;
     for (let i = 0; i < k; i++) { createRegen(G, c); n++; }
   }
+  n += ensureKeepers(G, { includeUser: true });
   if (G.userClubId != null) {
     const uc = G.clubs[G.userClubId];
     const mine = uc.playerIds.map(id => G.players[id]).filter(p => p && p.generated && p.contract.signed === G.date).sort((a, b) => b.pot - a.pot);
     if (mine.length) pushMsg(G, { type: 'youth', title: 'Youth intake', body: `${mine.length} youngsters joined from the academy. Best prospect: ${mine[0].name} (${mine[0].pos}, age ${G.date.slice(0, 4) - mine[0].born.slice(0, 4)}).` });
+  }
+  return n;
+}
+
+/** Every club keeps at least 2 goalkeepers (3 for league clubs with room): generate keeper regens for clubs that are short. Returns count created. */
+export function ensureKeepers(G, { includeUser = false } = {}) {
+  let n = 0;
+  for (const c of Object.values(G.clubs)) {
+    if (!includeUser && c.id === G.userClubId) continue;
+    let gk = 0; for (const id of c.playerIds) if (G.players[id]?.pos === 'GK') gk++;
+    const want = G.leagues[c.leagueId]?.kind === 'pool' ? 2 : (c.playerIds.length <= 28 ? 3 : 2);
+    for (; gk < want; gk++) { createRegen(G, c, { group: 'GK', fallbackFill: gk === 0 }); n++; }
   }
   return n;
 }

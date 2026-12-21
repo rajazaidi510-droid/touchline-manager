@@ -1,6 +1,7 @@
 // Season rollover (1 July): history, merit money, promotion/relegation, prestige, budgets, resets, next calendar. Owner: WORLD
 import { R } from '../core/rng.js';
 import { clamp, sum } from '../core/util.js';
+import { ovr } from '../engine/ratings.js';
 import * as competitions from './competitions.js';
 import * as calendar from './calendar.js';
 import * as europe from './europe.js';
@@ -109,14 +110,37 @@ function resetFinances(G) {
     if (c.balance < 0) tb *= 0.3; if (c.balance < -0.25 * c.revEst) tb = 0;
     c.transferBudget = Math.round(Math.min(tb, 0.45 * c.revEst));
     c.seasonFin = finance.blankFin();
+    // owner sink: surplus cash beyond a reserve is paid out as dividends / spent on facilities, keeping the world economy from inflating
+    const isUser = c.id === G.userClubId;
+    const reserve = (isUser ? 1.5 : 0.45) * c.revEst, share = isUser ? 0.4 : 0.6;
+    if (c.balance > reserve) {
+      const take = Math.round((c.balance - reserve) * share);
+      c.balance -= take; const h = c.finHistory[c.finHistory.length - 1]; if (h) h.dividend = take;
+      if (isUser && take > 0) competitions.msg(G, { type: 'finance', title: 'Owners withdraw surplus funds', body: `The ownership group took ${Math.round(take / 1e5) / 10}M of surplus cash as dividends and facility upkeep.` });
+    }
   }
+}
+
+/** Drop surplus unsigned players (retired / no relevance) so the world file does not grow without bound. History records keep names. */
+function pruneFreeAgents(G) {
+  const keep = new Set([...(G.market.shortlist || []), ...(G.market.offers || []).map(o => o.playerId)]);
+  const fas = Object.values(G.players).filter(p => p.clubId == null && !p.loan && !keep.has(p.id));
+  const score = p => ovr(p) + Math.max(0, p.pot - ovr(p)) * 0.5;
+  fas.sort((x, y) => score(y) - score(x));
+  const FA_KEEP = 450; let n = 0;
+  fas.forEach((p, i) => { if (i >= FA_KEEP || p.retiring) { delete G.players[p.id]; n++; } });
+  if (n) {
+    const alive = i => !!G.players[i];
+    for (const k of ['shortlist', 'listed', 'loanList', 'retrain']) if (G.market[k]) G.market[k] = G.market[k].filter(alive);
+  }
+  return n;
 }
 
 function resetPlayers(G) {
   for (const p of Object.values(G.players)) {
     const s = p.season;
     if (s && (s.apps > 0 || s.mins > 0) && p.clubId != null) {
-      (p.career ||= []).push({ season: G.season, clubId: p.clubId, apps: s.apps, goals: s.goals, assists: s.assists, avgRating: s.apps ? Math.round((s.ratingSum / s.apps) * 100) / 100 : 0 });
+      { const cr = (p.career ||= []); cr.push({ season: G.season, clubId: p.clubId, apps: s.apps, goals: s.goals, assists: s.assists, avgRating: s.apps ? Math.round((s.ratingSum / s.apps) * 100) / 100 : 0 }); if (cr.length > 15) cr.shift(); }
     }
     p.season = { apps: 0, starts: 0, mins: 0, goals: 0, assists: 0, cs: 0, yc: 0, rc: 0, ratingSum: 0, motm: 0 };
     p.bans = {}; p.yellows = {};
@@ -150,6 +174,7 @@ export function rollover(G) {
   call(transfers, ['seasonEnd', 'rollover'], G);
   call(managers, ['seasonEnd', 'rollover'], G);
   youth.intake?.(G);
+  pruneFreeAgents(G);
   // 6. clear the old season, start the new one
   G.comps = {}; G.fixtures = {}; G.fixturesByDate = {}; G.reports = {};
   G.season = finishing + 1;

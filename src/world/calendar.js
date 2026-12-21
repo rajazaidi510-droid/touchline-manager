@@ -4,8 +4,10 @@
 // week k starts on addDays(B, 7k). Weekends (Fri-Sun) of week k hold league rounds; Tue-Thu of week k hold cups and Europe.
 // International windows cover [Fri before, Tue] around the base weeks in INTL_WEEKS, plus most of June.
 import { R } from '../core/rng.js';
-import { addDays, diffDays, month, dayOfMonth } from '../core/date.js';
+import { addDays, diffDays, month, dayOfMonth, dow } from '../core/date.js';
 import { INTL_WEEKS, EURO_WEEKS, LAST_LEAGUE_WEEK, base, wk } from './grid.js';
+import { ensureKeepers } from './youth.js';
+import * as managers from './managers.js';
 import * as cups from './cups.js';
 import * as europe from './europe.js';
 
@@ -117,6 +119,29 @@ function buildLeague(G, L) {
   comp.compact = shortSlots;
 }
 
+/** Friday league games of clubs that played the day before (Thursday Europe etc.) move to Saturday or Sunday (min. 2 days rest). */
+function relieveShortRest(G) {
+  const clubsOn = d => { const s = new Set(); for (const id of G.fixturesByDate[d] || []) { const f = G.fixtures[id]; s.add(f.home); s.add(f.away); } return s; };
+  const moveTo = (f, d) => {
+    const arr = G.fixturesByDate[f.date]; arr.splice(arr.indexOf(f.id), 1);
+    f.date = d; (G.fixturesByDate[d] ||= []).push(f.id);
+  };
+  for (const comp of Object.values(G.comps)) {
+    if (comp.type !== 'league') continue;
+    for (const id of comp.fixtureIds) {
+      const f = G.fixtures[id]; if (!f || dow(f.date) !== 5) continue;
+      const prev = clubsOn(addDays(f.date, -1));
+      if (!prev.has(f.home) && !prev.has(f.away)) continue;
+      for (const k of [1, 2]) {
+        const d = addDays(f.date, k); if (isInternational(d)) continue;
+        const has = (day, f2) => { const s = clubsOn(day); return s.has(f2.home) || s.has(f2.away); };
+        if (has(d, f) || has(addDays(d, 1), f) || (k === 2 && has(addDays(d, -1), { home: f.home, away: f.away, id: f.id }) && (G.fixturesByDate[addDays(d, -1)] || []).some(x => x !== f.id && [G.fixtures[x].home, G.fixtures[x].away].some(t => t === f.home || t === f.away)))) continue;
+        moveTo(f, d); break;
+      }
+    }
+  }
+}
+
 /** Build every competition and fixture of G.season (leagues, cups, Europe, extras). */
 export function buildSeason(G) {
   G.comps = {}; G.fixtures = {}; G.fixturesByDate = {};
@@ -126,6 +151,7 @@ export function buildSeason(G) {
   europe.setupEurope(G);
   cups.setupIntercontinental(G);
   europe.setupCWC(G);
+  relieveShortRest(G);
   G.windowOpen = isTransferWindow(G.date);
   return G.comps;
 }
@@ -141,5 +167,7 @@ export function dayTasks(G) {
     G.inbox.push({ id: G.nextIds.msg++, date: G.date, type: 'window', title: open ? 'Transfer window open' : 'Transfer window closed', body: text, read: false });
   }
   G.intlBreak = isInternational(G.date);
+  managers.daily(G);
+  if (dow(G.date) === 1) ensureKeepers(G);
   return events;
 }

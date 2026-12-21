@@ -41,11 +41,12 @@ export function calendarScreen() {
   for (let d = 1; d <= dim; d++) {
     const date = iso(y, m, d); const fs = fx[date] || [];
     grid.appendChild(h('div', { class: 'd' + (date === G.date ? ' today' : '') + (date === cs.sel ? ' sel' : ''), 'data-date': date, onclick: () => { cs.sel = date; rerender(); } },
-      h('span', null, d), fs.map(f => { const opp = club(f.home === c.id ? f.away : f.home); let cls = '';
-        if (f.result) { const us = f.home === c.id ? f.result.hg : f.result.ag, th = f.home === c.id ? f.result.ag : f.result.hg; cls = us > th ? ' w' : us < th ? ' l' : ' d'; }
-        return h('span', { class: 'fx' + cls }, (f.home === c.id ? '' : '@') + (opp?.short || opp?.name || '?')); })));
+      h('span', null, d), fs.length ? h('div', { class: 'dots2' }, fs.map(f => { const cp = G.comps[f.compId]; const col = cp?.type === 'europe' ? '#a970e6' : cp?.type === 'league' ? '#60a5fa' : '#fb923c'; const home = f.home === c.id;
+        let res = ''; if (f.result) { const us = home ? f.result.hg : f.result.ag, th = home ? f.result.ag : f.result.hg; res = us > th ? '#4ade80' : us < th ? '#f87171' : '#facc15'; }
+        return h('i', { style: { background: home || res ? (res || col) : 'transparent', border: `1.5px solid ${res || col}`, boxSizing: 'border-box' } }); })) : null));
   }
   root.appendChild(grid);
+  root.appendChild(h('div', { class: 'legend' }, h('span', null, h('i', { style: { background: '#60a5fa' } }), 'League'), h('span', null, h('i', { style: { background: '#fb923c' } }), 'Cup'), h('span', null, h('i', { style: { background: '#a970e6' } }), 'Europe'), h('span', null, 'Filled = home, ring = away; green/amber/red = result')));
   // selected day / actions
   const sel = cs.sel;
   const dl = delegation();
@@ -55,9 +56,7 @@ export function calendarScreen() {
   const quick = [['+1 week', addDays(G.date, 7)], ['+2 weeks', addDays(G.date, 14)], ['+1 month', addDays(G.date, 30)]];
   if (next) quick.push(['Next match', next.date]);
   panel.appendChild(h('div', { class: 'chips', style: { marginBottom: '8px' } }, quick.map(([l, d]) => h('button', { class: 'chip' + (d === sel ? ' on' : ''), 'data-quick': l, onclick: () => { cs.sel = d; const [yy, mm] = d.split('-'); cs.month = { y: +yy, m: +mm - 1 }; rerender(); } }, l))));
-  const inp = h('input', { type: 'date', id: 'inp-date', value: sel || '', min: addDays(G.date, 1), style: { minHeight: '32px', background: 'var(--s2)', color: 'var(--tx)', border: '1px solid var(--bd2)', borderRadius: '3px', padding: '0 8px', width: '100%', fontSize: '16px' } });
-  inp.addEventListener('change', () => { if (inp.value) { cs.sel = inp.value; const [yy, mm] = inp.value.split('-'); cs.month = { y: +yy, m: +mm - 1 }; rerender(); } });
-  panel.appendChild(h('label', { class: 'fld' }, h('span', null, 'Target date'), inp));
+  panel.appendChild(h('div', { class: 'sm', style: { marginBottom: '8px' } }, sel ? h('span', null, 'Selected: ', h('b', { class: 'tx2' }, fmt(sel))) : h('span', { class: 'mu' }, 'Tap a day on the grid to choose a target date.')));
   if (sel && sel > G.date) {
     const n = diffDays(G.date, sel);
     panel.appendChild(h('div', { class: 'sm', style: { marginBottom: '6px' } }, `${fmt(sel)} (${n} day${n === 1 ? '' : 's'} ahead)`, (fx[sel] || []).map(f => h('div', { class: 'xs mu' }, `${f.home === c.id ? 'vs' : '@'} ${clubName(f.home === c.id ? f.away : f.home)}`))));
@@ -65,7 +64,8 @@ export function calendarScreen() {
       h('button', { class: 'btn pri grow', id: 'btn-skip-date', onclick: () => runTime('skip', sel) }, 'Skip to date'),
       h('button', { class: 'btn grow', id: 'btn-holiday-date', onclick: () => runTime('holiday', sel) }, 'Go on holiday')));
     panel.appendChild(h('div', { class: 'hint' }, 'Skip stops for your matches' + (dl.matches ? ' (assistant plays them: delegated)' : '') + ' and urgent messages. Holiday: your assistant picks teams and plays every match, and handles mail, until the date or a sacking/job offer.'));
-  } else panel.appendChild(h('div', { class: 'hint' }, 'Pick a future date on the grid or with the chips above.'));
+  } else if (sel && fx[sel]?.length) panel.appendChild(h('div', { class: 'sm' }, fx[sel].map(f => h('div', { class: 'row', style: { minHeight: '30px' } }, h('span', { class: 'pill' }, f.home === c.id ? 'H' : 'A'), clubName(f.home === c.id ? f.away : f.home), f.result ? h('b', { style: { marginLeft: 'auto' } }, `${f.result.hg}-${f.result.ag}`) : null))));
+  else panel.appendChild(h('div', { class: 'hint' }, 'Pick a future date on the grid or with the chips above.'));
   root.appendChild(panel);
   const upcoming = c ? clubFixtures(c.id).filter(f => !f.result).slice(0, 5) : [];
   if (upcoming.length) root.appendChild(h('div', { class: 'card flush' }, h('h3', null, 'Next fixtures'), h('div', { class: 'list' }, upcoming.map(f => h('div', { class: 'item', onclick: () => { cs.sel = f.date; rerender(); } }, h('span', { class: 'xs mu', style: { width: '56px' } }, fmtShort(f.date)), h('div', { class: 'grow ell' }, `${f.home === c.id ? '' : '@ '}${clubName(f.home === c.id ? f.away : f.home)}`), h('span', { class: 'xs mu' }, S.G.comps[f.compId]?.name || ''))))));

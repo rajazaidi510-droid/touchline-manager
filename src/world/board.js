@@ -1,7 +1,7 @@
 // Board expectations, confidence, sackings. Owner: WORLD
 import { R } from '../core/rng.js';
 import { clamp } from '../core/util.js';
-import { table, msg } from './competitions.js';
+import { table, msg, clubStrength } from './competitions.js';
 import * as managers from './managers.js';
 import { revEst } from './finance.js';
 
@@ -27,7 +27,16 @@ export function cutoff(exp, L, n) {
 export function setExpectations(G) {
   for (const L of Object.values(G.leagues)) {
     if (L.kind !== 'playable' && L.kind !== 'hidden') continue;
-    const ids = L.clubIds.filter(id => G.clubs[id]).sort((a, b) => (G.clubs[b].prestige - G.clubs[a].prestige) || ((G.clubs[b].strength0 ?? 0) - (G.clubs[a].strength0 ?? 0)));
+    const base = L.clubIds.filter(id => G.clubs[id]).sort((x, y) => (G.clubs[y].prestige - G.clubs[x].prestige) || ((G.clubs[y].strength0 ?? 0) - (G.clubs[x].strength0 ?? 0)));
+    // blend: prestige rank, current squad strength rank, and the last two finishing positions in this league
+    const strRank = {}; [...base].sort((x, y) => clubStrength(G, y) - clubStrength(G, x)).forEach((id, i) => { strRank[id] = i + 1; });
+    const score = {};
+    base.forEach((id, i) => {
+      const fin = (G.clubs[id].board?.finishes || []).filter(f => f.leagueId === L.id).slice(-2).map(f => f.pos);
+      const pr = i + 1;
+      score[id] = fin.length ? (0.4 * pr + 0.25 * strRank[id] + 0.35 * (fin.reduce((a, b) => a + b, 0) / fin.length)) : (0.65 * pr + 0.35 * strRank[id]);
+    });
+    const ids = [...base].sort((x, y) => (score[x] - score[y]) || (base.indexOf(x) - base.indexOf(y)));
     const n = ids.length, u = L.europe?.ucl || 0, e = L.europe?.uel || 0, rel = L.relegationSpots || 3;
     ids.forEach((id, i) => {
       const r = i + 1, c = G.clubs[id]; let exp;
@@ -35,7 +44,7 @@ export function setExpectations(G) {
       else if (u > 0) exp = r <= (u >= 3 && n >= 16 ? 2 : 1) ? 'title' : r <= u + (u >= 3 ? 0 : 1) ? 'ucl' : r <= u + e ? 'europe' : r <= n / 2 ? 'top_half' : r > n - (L.relegationSpots || 3) - 3 ? 'survive' : 'mid';
       else exp = r <= 2 ? 'ucl' : r <= n / 2 ? 'top_half' : 'mid';
       const prev = c.board?.confidence;
-      c.board = { expectation: exp, confidence: prev == null ? 62 : Math.round(prev * 0.5 + 62 * 0.5) };
+      c.board = { ...(c.board || {}), expectation: exp, confidence: prev == null ? 62 : Math.round(prev * 0.5 + 62 * 0.5) };
     });
   }
   return null;
@@ -107,10 +116,12 @@ export function monthly(G) {
 
 function sackUser(G, c) {
   const um = G.managers[G.userManagerId];
-  replaceManager(G, c.id);
-  if (c.managerId === G.userManagerId) { c.managerId = null; }
-  if (um) { um.clubId = null; um.reputation = Math.max(10, (um.reputation || 40) - 8); }
-  if (c.managerId == null || c.managerId === G.userManagerId) { /* ensure a replacement exists */ replaceManager(G, c.id); }
+  if (um) managers.ensureUserHistory?.(G);
+  const rep0 = um ? um.reputation : 40;
+  replaceManager(G, c.id); // managers.sack marks the history entry and applies a small rep hit
+  if (c.managerId === G.userManagerId) c.managerId = null;
+  if (c.managerId == null) replaceManager(G, c.id);
+  if (um) { um.clubId = null; um.reputation = Math.max(10, rep0 - 8); } // single reputation drop
   msg(G, { type: 'sacked', title: 'You have been sacked', body: `${c.name} have relieved you of your duties after a poor run of results. You can apply for other jobs from the manager market.`, urgent: true });
 }
 
@@ -126,6 +137,8 @@ export function evaluateSeason(G) {
       const cut = cutoff(c.board.expectation, L, n);
       const verdict = r.pos <= cut - Math.max(2, Math.round(n * 0.12)) ? 'exceeded' : r.pos <= cut ? 'met' : r.pos <= cut + Math.max(2, Math.round(n * 0.12)) ? 'narrowly missed' : 'failed';
       c.board.last = { season: G.season, pos: r.pos, expectation: c.board.expectation, verdict };
+      c.board.finishes = [...(c.board.finishes || []), { season: G.season, leagueId: L.id, pos: r.pos }].slice(-3);
+      { const mm = G.managers[c.managerId]; const h = mm?.history?.[mm.history.length - 1]; if (h && h.clubId === c.id && !h.to) { h.pos = r.pos; (h.results ||= []).push({ season: G.season, pos: r.pos, leagueId: L.id, expectation: c.board.expectation, verdict }); } }
       const d = verdict === 'exceeded' ? 14 : verdict === 'met' ? 6 : verdict === 'narrowly missed' ? -8 : -20;
       c.board.confidence = Math.round(clamp(c.board.confidence + d, 5, 100));
       const m = G.managers[c.managerId];
