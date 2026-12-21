@@ -198,7 +198,7 @@ await step('urgent inbox auto-opens', async () => {
 });
 await step('continue to match day + match + report', async () => {
   await go('/home');
-  for (let i = 0; i < 14; i++) { await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/matchday/.test(page.url())) break; if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
+  for (let i = 0; i < 45; i++) { await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/matchday/.test(page.url())) break; if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
   if (/matchday/.test(page.url())) {
     ok(true, 'reached match day'); await shot('80-matchday'); await noOverflow('matchday');
     if (await page.isDisabled('#btn-play')) { const fx = await page.$('text=Fix lineup'); if (fx) { await fx.click(); await page.waitForTimeout(500); } }
@@ -212,7 +212,7 @@ await step('continue to match day + match + report', async () => {
 await step('delegated match day shows assistant card', async () => {
   await page.evaluate(() => { window.__touchline.G.delegation.matches = true; });
   await go('/home');
-  for (let i = 0; i < 14 && !/matchday/.test(page.url()); i++) { await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
+  for (let i = 0; i < 45 && !/matchday/.test(page.url()); i++) { await closeOv(); await page.click('#btn-continue'); await page.waitForTimeout(700); await waitIdle(); if (/\/msg\//.test(page.url())) { const b = await page.$('#btn-msg-ok, #btn-msg-dismiss'); if (b) await b.click(); await go('/home'); } }
   if (/matchday/.test(page.url())) { ok(await page.isVisible('#assistant-card'), 'assistant card on match day'); await shot('84-matchday-delegated'); await closeOv(); await page.click('#btn-takeover'); await page.waitForTimeout(300); ok(await page.isVisible('#btn-edit-tactics'), 'take over restores lineup controls'); }
   else skip('no match day reached');
   await page.evaluate(() => { window.__touchline.G.delegation.matches = false; });

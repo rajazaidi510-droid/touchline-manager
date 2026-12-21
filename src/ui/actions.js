@@ -64,7 +64,8 @@ function setProgress(on, text) {
 }
 
 /** Advance the game in time-sliced chunks until something needs the user. */
-export async function continueGame() {
+/** Continue = one day, like FM. untilMatch = old behaviour (run to the next match or decision). */
+export async function continueGame(untilMatch = false) {
   const G = S.G; if (!G) return;
   if (running) { running = false; return; }   // a tap while the loop runs = Stop
   if (loopActive) return;                      // previous loop still winding down: ignore taps
@@ -75,9 +76,10 @@ export async function continueGame() {
   const start = G.date; let days = 0, res = null;
   setProgress(true, 'Simulating… ' + fmt(G.date));
   try {
-    while (running && days < 150) {
+    const cap = untilMatch ? 150 : 1;
+    while (running && days < cap) {
       const t0 = performance.now();
-      while (running && performance.now() - t0 < 25 && days < 150) {
+      while (running && performance.now() - t0 < 25 && days < cap) {
         const r = game.advanceDay(G); days++;
         if (r && r.stop) { res = r; running = false; break; }
       }
@@ -98,7 +100,7 @@ export async function continueGame() {
     if (res && res.reason === 'sacked' || evs.some(e => e.type === 'sacked')) { toast('You have been sacked', 3500); go('/jobs'); return; }
     if (res && (res.reason === 'inbox' || firstUrgent())) { if (openUrgent()) return; go('/home'); return; }
     if (res) { toast(evs.find(e => e.text)?.text || 'Paused: ' + res.reason, 2500); go('/home'); return; }
-    toast(`Advanced to ${fmt(G.date)}`); rerender();
+    if (untilMatch) toast(`Advanced to ${fmt(G.date)}`); rerender();
   };
   route();
   if (sum) setTimeout(() => showRunSummary(sum), 160);

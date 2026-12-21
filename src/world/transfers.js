@@ -515,7 +515,7 @@ function clubResponseOut(G, o, p) {
   const need2 = Math.max(0.97, need);
   if (clause || ratio >= need2) return playerPhase(G, o, p, buyer, 'club accepted');
   if (ratio >= need2 * 0.78 && (o.round || 0) < 4) {
-    o.counterFee = feeNice(ask * Math.max(need2, 0.99) * R.float(0.99, 1.05)); o.status = 'club_counter'; o.updated = G.date;
+    { const c = feeNice(ask * Math.max(need2, 0.99) * (1 + 0.04 * hash01('open', p.id, o.id))); o.counterFee = Math.max(o.fee, o.counterFee > 0 ? Math.min(o.counterFee, c) : c); } o.status = 'club_counter'; o.updated = G.date;
     msgOffer(G, o, `${seller.name} counter-offer for ${p.name}`, `${seller.name} want ${fmtMoney(o.counterFee)} for ${p.name} (you offered ${fmtMoney(o.fee)}).`, true); return;
   }
   o.status = 'rejected_club'; o.updated = G.date; o.reason = 'too_low';
@@ -607,7 +607,7 @@ function aiResponseIn(G, o, p) {
   const upfrontOk = cb.fee + (cb.instalments?.amount || 0) <= buyer.transferBudget * 0.7;
   if (c <= maxPay * 0.995 && upfrontOk) { o.bid = cb; o.fee = cb.fee; return completeIn(G, o, p, buyer); }
   if (c <= maxPay * 1.12 && (o.round || 0) < 3) {
-    const cur = bidEff(G, p, o.bid || mkBid(o.fee), buyer), target = Math.min(maxPay, (cur + c) / 2 > maxPay ? maxPay : (cur + c) / 2), k = target / Math.max(1, c);
+    const cur = bidEff(G, p, o.bid || mkBid(o.fee), buyer), target = Math.max(cur, Math.min(maxPay, (cur + c) / 2)), k = target / Math.max(1, c);
     o.bid = scaleBid(cb, k); o.fee = o.bid.fee; o.round = (o.round || 0) + 1; o.status = 'pending_user'; o.expires = addDays(G.date, 4); o.updated = G.date;
     msgOffer(G, o, `${buyer.name} improve their bid for ${p.name}`, `${buyer.name} raised their offer to ${describeBid(o.bid)}.`, !G.delegation?.transfers);
     if (G.delegation?.transfers) dofRespondIn(G, o, p);
@@ -921,6 +921,7 @@ export function startTransferBid(G, playerId, bid, opts = {}) {
 
 const msgFor = (G, o, title, body, urgent) => msgOffer(G, o, title, body, urgent && !o.delegated);
 
+const MAX_CLUB_ROUNDS = 6;
 function clubResponseV2(G, o, p) {
   const buyer = G.clubs[o.buyerId], seller = G.clubs[o.sellerId];
   if (!seller || p.clubId !== o.sellerId) { o.status = 'failed'; o.updated = G.date; msgFor(G, o, `Bid for ${p.name} failed`, 'The player is no longer available from that club.'); return; }
@@ -933,35 +934,54 @@ function clubResponseV2(G, o, p) {
   if (!clause && (bare || need == null || lastMoveBlock)) return reject('not_for_sale', `${p.name} is not for sale at any price you can offer right now.`);
   let required = ask * Math.max(0.97, need || 0) * (1 + 0.06 * (hash01('bidmood', p.id, o.id) - 0.5));
   if (seller.balance < 0) required *= 0.94; if (seller.prestige >= 85) required *= 1.03;
+  // The club's walk-away price is fixed when talks open: a weekly value bump must never push their demand up mid-negotiation.
+  if (o.reserve > 0) required = Math.min(required, o.reserve); else o.reserve = required;
   let eff = bidEff(G, p, bid, buyer);
   const wantUp = 0.5 * required; if (bid.fee < wantUp) eff -= (wantUp - bid.fee) * 0.5;      // clubs dislike mostly-deferred money
   const ratio = eff / Math.max(1, required);
-  if (clause || (ratio >= 1 && bid.fee >= 0.5 * required)) {
+  const prevD = o.demand || 0, prevEff = o.lastEff || 0; o.lastEff = eff;
+  // Accept: release clause, their reservation price met, or the bid is within touching distance of what they last asked for.
+  if (clause || (bid.fee >= 0.5 * required && (ratio >= 1 || (prevD && eff >= prevD * 0.985)))) {
     o.status = 'club_accepted'; o.stage = 2; o.updated = G.date; o.expires = addDays(G.date, 10);
     msgFor(G, o, `${seller.name} accept your bid for ${p.name}`, `${seller.name} agreed ${describeBid(bid)}. Now negotiate personal terms with ${p.name}.`, true); return;
   }
-  if (ratio >= 0.75 && o.round < 4) {
-    const prem = 0.04 * Math.max(0, 1 - (o.round - 1) / 3) * (ratio > 0.95 ? 0.4 : 1);
-    const T = required * (1 + prem);
+  if (ratio >= 0.75 && o.round < MAX_CLUB_ROUNDS) {
+    let D;
+    if (!prevD) D = required * (1 + (ratio > 0.95 ? 0.02 : 0.05) + 0.04 * hash01('open', p.id, o.id));   // opening position: a little above their real price
+    else {
+      const improved = eff > prevEff * 1.01;
+      if (!improved) { o.stalls = (o.stalls || 0) + 1; if (o.stalls >= 2) return reject('talks_ended', `${seller.name} have walked away. You kept offering the same money.`); }
+      // Meet the buyer part of the way, never below their walk-away price, never above what they asked last time.
+      const give = improved ? 0.22 + 0.2 * hash01('give', p.id, o.id) : 0;
+      D = Math.min(prevD, Math.max(required, prevD - give * Math.max(0, prevD - eff)));
+    }
+    o.demand = D;
     let inst = bid.instalments.amount; const months = bid.instalments.months;
-    if (inst * 0.9 > 0.35 * T) inst = feeNice(0.35 * T / 0.9);
+    if (inst * 0.9 > 0.35 * D) inst = feeNice(0.35 * D / 0.9);
     const addons = (bid.addOns || []).map(x => ({ ...x }));
     const aoVal = addons.reduce((s, x) => s + x.amount * addOnProb(G, p, buyer, x), 0);
     const soVal = bid.sellOn > 0 ? bidEff(G, p, { ...bid, fee: 0, instalments: { amount: 0, months: 0 }, addOns: [] }, buyer) : 0;
     const instEff = inst * clamp(0.95 - 0.0045 * months, 0.8, 0.94);
-    let fee = feeNice(Math.max(bid.fee, 0.5 * required, T - instEff - aoVal - soVal));
+    let fee = feeNice(Math.max(bid.fee, 0.5 * required, D - instEff - aoVal - soVal));
+    if (o.counterFee > 0 && fee > o.counterFee) fee = Math.max(bid.fee, o.counterFee);   // headline figure never goes up between rounds
+    if (fee <= bid.fee && inst <= bid.instalments.amount) {                               // nothing left to ask for: take the deal
+      o.status = 'club_accepted'; o.stage = 2; o.updated = G.date; o.expires = addDays(G.date, 10);
+      msgFor(G, o, `${seller.name} accept your bid for ${p.name}`, `${seller.name} agreed ${describeBid(bid)}. Now negotiate personal terms with ${p.name}.`, true); return;
+    }
+    const last = o.round >= MAX_CLUB_ROUNDS - 1 || (prevD && D <= required * 1.001);
+    o.finalCounter = !!last;
     o.counterBid = normBid({ fee, instalments: { amount: inst, months }, addOns: addons, sellOn: bid.sellOn });
     o.counterFee = fee; o.status = 'club_counter'; o.updated = G.date; o.expires = addDays(G.date, 10);
-    msgFor(G, o, `${seller.name} counter-offer for ${p.name}`, `${seller.name} want ${describeBid(o.counterBid)} for ${p.name} (you offered ${describeBid(bid)}).`, true); return;
+    msgFor(G, o, `${seller.name} ${last ? 'final offer' : 'counter-offer'} for ${p.name}`, `${seller.name} want ${describeBid(o.counterBid)} for ${p.name} (you offered ${describeBid(bid)}).${last ? ' They say this is as low as they will go.' : ''}`, true); return;
   }
-  return reject(o.round >= 4 ? 'talks_ended' : 'too_low', o.round >= 4 ? `${seller.name} have lost patience and walked away from the talks.` : `${describeBid(bid)} is far below their valuation of ${fmtMoney(ask)}.`);
+  return reject(o.round >= MAX_CLUB_ROUNDS ? 'talks_ended' : 'too_low', o.round >= MAX_CLUB_ROUNDS ? `${seller.name} have lost patience and walked away from the talks.` : `${describeBid(bid)} is far below their valuation of ${fmtMoney(ask)}.`);
 }
 
 /** Revise your bid after a counter (or accept it with acceptCounter). Same flow: answer next day. */
 export function reviseBid(G, offerId, bid) {
   const o = G.market.offers.find(x => x.id === offerId); if (!o || !o.v2 || o.direction !== 'out') return { ok: false, reason: 'unknown_offer' };
   if (o.status !== 'club_counter') return { ok: false, reason: 'not_awaiting_you', status: o.status };
-  if ((o.round || 0) >= 4) { o.status = 'rejected_club'; o.reason = 'talks_ended'; return { ok: false, reason: 'negotiation_over' }; }
+  if ((o.round || 0) >= MAX_CLUB_ROUNDS) { o.status = 'rejected_club'; o.reason = 'talks_ended'; return { ok: false, reason: 'negotiation_over' }; }
   if (bidInvalid(bid)) return { ok: false, reason: 'invalid' };
   bid = normBid(bid); const buyer = G.clubs[o.buyerId], pl = G.players[o.playerId];
   if (!(bid.fee > 0) && pl?.clubId != null) return { ok: false, reason: 'too_low' };

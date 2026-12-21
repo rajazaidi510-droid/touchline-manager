@@ -166,6 +166,11 @@ export function dayTasks(G) {
     events.push({ type: 'window', open, text });
     G.inbox.push({ id: G.nextIds.msg++, date: G.date, type: 'window', title: open ? 'Transfer window open' : 'Transfer window closed', body: text, read: false });
   }
+  if (open && G.userClubId != null) {
+    // Deadline reminders, so a window never slips away unnoticed.
+    if (!isTransferWindow(addDays(G.date, 1))) G.inbox.push({ id: G.nextIds.msg++, date: G.date, type: 'window', title: 'Transfer deadline day', body: 'The window shuts tonight. Any deal not agreed today will have to wait for the next window.', read: false, urgent: true });
+    else if (!isTransferWindow(addDays(G.date, 7)) && isTransferWindow(addDays(G.date, 6))) G.inbox.push({ id: G.nextIds.msg++, date: G.date, type: 'window', title: 'One week left in the window', body: 'The transfer window closes in 7 days. Bids take a day for a reply, so leave time for counter-offers and contract talks.', read: false });
+  }
   G.intlBreak = isInternational(G.date);
   managers.daily(G);
   if (dow(G.date) === 1) ensureKeepers(G);

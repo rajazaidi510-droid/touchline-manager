@@ -2,7 +2,7 @@
 import { h } from './dom.js';
 const KEY = 'tl_tour_v1';
 const STEPS = [
-  ['Press Continue to play', 'The green button at the top moves time forward. It stops for your matches and for messages that need a decision. Hold it for the time menu: skip to a date or go on holiday.'],
+  ['Press Continue to play', 'The green button at the top moves the game on one day. Hold it for the time menu: skip to your next match, skip to a date or go on holiday.'],
   ['Pick your team in Tactics', 'Drag players on the pitch to build your own shape, tap one for role and duty, and use the bench strip below. Your lineup is checked before every match.'],
   ['Buy and sell in Transfers', 'Search the whole world, star players for your shortlist and negotiate in two steps: the fee with the club, then the contract with the player. Watch the window dates.'],
   ['Stay on top of your inbox', 'The bell in the header shows unread mail from the board, players and clubs. Urgent items open automatically. Good luck, gaffer.'],

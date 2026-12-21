@@ -14,6 +14,7 @@ export function timeMenu() {
   if (!S.G) return;
   sheet('Time', (b, close) => {
     const row = (label, sub, fn, id) => b.appendChild(h('div', { class: 'row pick', id, onclick: () => { close(); fn(); } }, h('div', { class: 'grow' }, h('div', { class: 'b tx2' }, label), h('div', { class: 'xs mu' }, sub))));
+    row('Skip to next match', 'Pass time until your next match or a decision', () => import('./actions.js').then(a => a.continueGame(true)), 'tm-next');
     row('Open calendar', 'Month view with your fixtures', () => go('/calendar'), 'tm-cal');
     row('Skip to date', 'Pass time, stops for your matches and urgent mail', () => { cs.sel = null; go('/calendar'); }, 'tm-skip');
     row('Go on holiday', 'Assistant handles matches and mail until the date you pick', () => { cs.sel = null; go('/calendar'); }, 'tm-hol');
