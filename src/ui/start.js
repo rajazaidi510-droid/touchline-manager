@@ -31,7 +31,27 @@ function expectation(club, league) {
   if (rank <= n / 2) return 'Finish in the top half'; if (rank <= n - 5) return 'Finish mid-table'; return 'Avoid relegation';
 }
 
-export function startScreen() {
+// Each setup step is its own route (#/start/name, /league, /club, /saves), so the on-screen back arrow
+// and the iPhone swipe-back gesture both work.
+const DEPTH = { home: 0, name: 1, saves: 1, league: 2, club: 3 };
+const PARENT = { name: 'home', saves: 'home', league: 'name', club: 'league' };
+const TITLE = { name: 'New career', saves: 'Saved games', league: 'Choose a league', club: 'Choose a club' };
+let entryDepth = null;
+const pathOf = step => (step === 'home' ? '/start' : '/start/' + step);
+function goStep(step) { go(pathOf(step)); }
+function goBack() {
+  const cur = st.step, parent = PARENT[cur] || 'home';
+  if (entryDepth != null && entryDepth < DEPTH[cur]) history.back();   // we came here by moving forward: step back in history
+  else location.replace('#' + pathOf(parent));
+}
+export function startScreen(step = 'home') {
+  if (!DEPTH.hasOwnProperty(step)) step = 'home';
+  // Guard deep links / reloads into a step whose prerequisites are missing.
+  if ((step === 'league' || step === 'club') && st.name.trim().length < 2) step = 'name';
+  if (step === 'club' && !st.leagueId) step = 'league';
+  if (location.hash !== '#' + pathOf(step)) history.replaceState(null, '', '#' + pathOf(step));
+  if (entryDepth == null || step === 'home') entryDepth = DEPTH[step];
+  st.step = step;
   const root = h('div', { class: 'start' });
   paint(root);
   return root;
@@ -48,7 +68,8 @@ async function paint(root) {
         h('div', { class: 'splash-sub' }, 'Build a club. Out-think the opposition. Win it all.'),
         h('div', { class: 'splash-facts' }, ['17,800 real players', '10 top leagues', 'Champions League · Europa · Conference'].map(t => h('span', null, t))))));
   } else {
-    root.appendChild(h('div', { style: { margin: '24px 0 18px' } }, h('div', { class: 'logo' }, h('span', { class: 'lg-ic' }, icon('ball', 30)), 'Touchline ', h('span', null, 'Manager')), h('div', { class: 'mu' }, 'Offline football management. Your data stays on this phone.')));
+    root.appendChild(h('div', { class: 'start-top' }, h('button', { class: 'sback', id: 'btn-start-back', 'aria-label': 'Back', onclick: goBack }, icon('back', 22)), h('span', null, TITLE[st.step] || '')));
+    root.appendChild(h('div', { style: { margin: '8px 0 18px' } }, h('div', { class: 'logo' }, h('span', { class: 'lg-ic' }, icon('ball', 30)), 'Touchline ', h('span', null, 'Manager')), h('div', { class: 'mu' }, 'Offline football management. Your data stays on this phone.')));
   }
   if (st.step === 'home') return paintHome(root);
   if (st.step === 'name') return paintName(root);
@@ -72,8 +93,8 @@ async function paintHome(root) {
         try { if (await loadSlot(auto.slot)) go('/home'); } finally { b.done(); }
       } }, 'Continue')));
   }
-  root.appendChild(h('button', { class: 'btn pri block', id: 'btn-new', style: { marginBottom: '10px' }, onclick: () => { const go2 = () => { st.step = 'name'; paint(root); }; if (saves.some(x => x.slot === 'auto')) confirmSheet('Start a new career?', 'This will overwrite your current career (the autosave). Games in manual save slots are not affected.', 'New Game', go2, true); else go2(); } }, 'New Game'));
-  if (saves.length) root.appendChild(h('button', { class: 'btn block', id: 'btn-load', onclick: () => { st.step = 'saves'; paint(root); } }, `Load / Delete saves (${saves.length})`));
+  root.appendChild(h('button', { class: 'btn pri block', id: 'btn-new', style: { marginBottom: '10px' }, onclick: () => { const go2 = () => goStep('name'); if (saves.some(x => x.slot === 'auto')) confirmSheet('Start a new career?', 'This will overwrite your current career (the autosave). Games in manual save slots are not affected.', 'New Game', go2, true); else go2(); } }, 'New Game'));
+  if (saves.length) root.appendChild(h('button', { class: 'btn block', id: 'btn-load', onclick: () => goStep('saves') }, `Load / Delete saves (${saves.length})`));
   if (!standalone()) root.appendChild(h('p', { class: 'mu sm', style: { marginTop: '24px' } }, 'Tip: use your browser menu, "Add to Home screen", then open it once online. After that it runs fully offline.'));
 }
 
@@ -83,7 +104,7 @@ function paintName(root) {
       st.name = inp.value.trim();
       if (st.name.length < 2) { toast('Please enter your name'); return; }
       const b = busy('Loading league data…');
-      try { await loadWorld(); st.step = 'league'; paint(root); } catch (e) { toast('Could not load data: ' + e.message, 4000); } finally { b.done(); }
+      try { await loadWorld(); goStep('league'); } catch (e) { toast('Could not load data: ' + e.message, 4000); } finally { b.done(); }
     } }, 'Next');
   inp.addEventListener('input', () => { next.disabled = inp.value.trim().length < 2; });
   root.appendChild(card('Who are you?', h('div', { class: 'xs mu', style: { marginBottom: '8px' } }, 'Your name appears in the news, on the board room wall and in job offers.'), inp));
@@ -93,23 +114,22 @@ function paintName(root) {
   paintOpt();
   root.appendChild(card('Career options', optBox));
   root.appendChild(h('div', { class: 'row' },
-    h('button', { class: 'btn grow', onclick: () => { st.step = 'home'; paint(root); } }, 'Back'),
+    h('button', { class: 'btn grow', onclick: goBack }, 'Back'),
     next));
 }
 
-function paintLeague(root) {
-  const w = S.data.world;
+async function paintLeague(root) {
+  await loadWorld(); const w = S.data.world;
   const leagues = w.leagues.filter(l => l.kind === 'playable').sort((a, b) => b.reputation - a.reputation);
-  root.appendChild(h('h3', { style: { margin: '0 0 10px' } }, 'Choose a league'));
-  const list = h('div', { class: 'card flush list' }, leagues.map(l => h('div', { class: 'item chev', 'data-league': l.id, onclick: () => { st.leagueId = l.id; st.step = 'club'; paint(root); } },
+  const list = h('div', { class: 'card flush list' }, leagues.map(l => h('div', { class: 'item chev', 'data-league': l.id, onclick: () => { st.leagueId = l.id; goStep('club'); } },
     h('div', { class: 'grow' }, h('div', { class: 't' }, l.name), h('div', { class: 's' }, `${l.country} · ${l.clubIds.length} clubs · tier ${l.tier}`)),
     h('span', { class: 'stars' }, stars(l.reputation)))));
   root.appendChild(list);
-  root.appendChild(h('button', { class: 'btn block', onclick: () => { st.step = 'name'; paint(root); } }, 'Back'));
+  root.appendChild(h('button', { class: 'btn block', onclick: goBack }, 'Back'));
 }
 
-function paintClub(root) {
-  const w = S.data.world, L = w.leagues.find(l => l.id === st.leagueId);
+async function paintClub(root) {
+  await loadWorld(); const w = S.data.world, L = w.leagues.find(l => l.id === st.leagueId);
   const clubs = L.clubIds.map(id => w.clubs.find(c => c.id === id)).filter(Boolean).sort((a, b) => b.strength - a.strength);
   root.appendChild(h('h3', { style: { margin: '0 0 10px' } }, L.name + ': choose a club'));
   root.appendChild(h('div', { class: 'card flush list' }, clubs.map(c => h('div', { class: 'item', 'data-club': c.id, onclick: () => confirmClub(c, L, root) },
@@ -119,7 +139,7 @@ function paintClub(root) {
       h('div', { class: 's' }, h('span', { class: 'stars' }, stars(c.prestige)), ' · ', expectation(c, L)),
       h('div', { class: 's' }, `Transfer ${fmtMoney(c.transferBudget)} · Wages ${fmtMoney(c.wageBudget)}/wk`)),
     h('div', { class: 'c' }, h('div', { class: 'b', style: { fontSize: '18px' } }, Math.round(c.strength)), h('div', { class: 'xs mu' }, 'squad'))))));
-  root.appendChild(h('button', { class: 'btn block', onclick: () => { st.step = 'league'; paint(root); } }, 'Back'));
+  root.appendChild(h('button', { class: 'btn block', onclick: goBack }, 'Back'));
 }
 
 function confirmClub(c, L, root) {
@@ -154,5 +174,5 @@ async function paintSaves(root) {
     h('div', { class: 'grow' }, h('div', { class: 't' }, `${s.slot === 'auto' ? 'Autosave' : s.slot}: ${s.club}`), h('div', { class: 's' }, `${s.manager || ''} · ${niceDate(s.date)}`)),
     h('button', { class: 'btn sm pri', onclick: async () => { const b = busy('Loading…'); await tick(30); try { if (await loadSlot(s.slot)) go('/home'); } finally { b.done(); } } }, 'Load'),
     h('button', { class: 'btn sm dn', onclick: () => confirmSheet('Delete save?', `This permanently deletes "${s.slot}" (${s.club}). It cannot be undone.`, 'Delete', async () => { await state.deleteSave(s.slot); paint(root); }, true) }, 'Delete')))) : h('div', { class: 'empty' }, 'No saves yet'));
-  root.appendChild(h('button', { class: 'btn block', onclick: () => { st.step = 'home'; paint(root); } }, 'Back'));
+  root.appendChild(h('button', { class: 'btn block', onclick: goBack }, 'Back'));
 }

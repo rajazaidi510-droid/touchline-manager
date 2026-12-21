@@ -355,3 +355,6 @@ input[type=range]{width:100%;height:30px;accent-color:var(--ac);margin:0;backgro
 .splash-sub{color:#d9dce4;margin-top:6px;font-size:14px}
 .splash-facts{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
 .splash-facts span{font-size:11px;padding:4px 8px;border-radius:99px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:#cfd3dc}
+
+.start-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:4px;background:var(--bg);margin:calc(-20px - var(--sat)) -14px 0;padding:calc(6px + var(--sat)) 14px 6px 4px;border-bottom:1px solid var(--bd);font-weight:600;color:var(--tx2);font-size:var(--t-h)}
+.start-top .sback{width:44px;height:44px;border:0;background:none;color:var(--tx2);display:flex;align-items:center;justify-content:center;padding:0}

@@ -20,7 +20,7 @@ import { bidScreen, offerScreen, contractScreen, incomingScreen } from './negoti
 
 // [regex, render(params...), tab, isRoot]
 const ROUTES = [
-  [/^\/start$/, () => startScreen(), null, true],
+  [/^\/start(?:\/(name|league|club|saves))?$/, step => startScreen(step), null, true],
   [/^\/home$/, homeScreen, 'home', true],
   [/^\/inbox$/, inboxScreen, 'inbox', true],
   [/^\/msg\/(\d+)$/, messageScreen, 'inbox'],
