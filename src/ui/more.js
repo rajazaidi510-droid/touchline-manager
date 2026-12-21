@@ -1,5 +1,5 @@
 // More menu, club view, manager & jobs, save/load, settings.
-import { h, card, pill, crest, rt, empty, pageTitle, sheet, confirmSheet, toast, busy, tick, bar, stars, posBadge } from './dom.js';
+import { h, card, pill, crest, rt, empty, pageTitle, sheet, confirmSheet, toast, busy, tick, bar, stars, posBadge, toggle } from './dom.js';
 import { S, go, club, clubName, userClub, ovrOf, ageOf, rerender, formOf, clubFixtures, nationName } from './ctx.js';
 import { managers, state, safe } from './api.js';
 import { posInLeague, ordinal, EXPECT } from './helpers.js';
@@ -93,6 +93,12 @@ export async function savesScreen() {
 export function settingsScreen() {
   const G = S.G;
   const root = h('div', null, pageTitle('Settings'));
+  if (G) {
+    G.settings ||= { noSack: false };
+    root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Career'),
+      toggle('Job security (no sacking)', !!G.settings.noSack, v => { G.settings.noSack = v; autosave(); toast(v ? 'Job security on: the board can no longer sack you' : 'Job security off: results matter again'); rerender(); },
+        'The board can still complain, but never sacks you.')));
+  }
   root.appendChild(h('div', { class: 'card' }, h('h3', null, 'Game'),
     h('div', { style: { display: 'grid', gap: '8px' } },
       h('button', { class: 'btn', onclick: async () => { await autosave(); toast('Saved'); } }, 'Save now'),

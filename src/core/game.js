@@ -160,6 +160,7 @@ export function prepareUserTactic(G, fixture = null) {
 export function migrate(G) {
   if (!G.delegation) G.delegation = { transfers: false, renewals: false, training: false, matches: false };
   if (G.pendingOpen === undefined) G.pendingOpen = null;
+  if (!G.settings) G.settings = { noSack: false };
   if (G.market && !G.market.payables) G.market.payables = [];
   return G;
 }

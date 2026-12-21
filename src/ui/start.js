@@ -1,5 +1,5 @@
 // Start screen: continue / new game wizard / load / delete.
-import { h, card, crest, busy, tick, toast, confirmSheet, clear, pill } from './dom.js';
+import { h, card, crest, busy, tick, toast, confirmSheet, clear, pill, toggle } from './dom.js';
 import { S, go } from './ctx.js';
 import { state } from './api.js';
 import { setGame, autosave, loadSlot } from './actions.js';
@@ -10,7 +10,7 @@ import { fmt, fmtShort } from '../core/date.js';
 const niceDate = d => { try { return /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? fmt(d) : (d || ''); } catch { return d || ''; } };
 const standalone = () => !!(navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
 
-const st = { step: 'home', name: '', leagueId: null, saves: null };
+const st = { step: 'home', name: '', leagueId: null, saves: null, noSack: false };
 
 async function fetchJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); }
 export async function loadWorld() { if (!S.data) S.data = {}; if (!S.data.world) S.data.world = await fetchJSON('data/world.json'); return S.data.world; }
@@ -87,6 +87,11 @@ function paintName(root) {
     } }, 'Next');
   inp.addEventListener('input', () => { next.disabled = inp.value.trim().length < 2; });
   root.appendChild(card('Who are you?', h('div', { class: 'xs mu', style: { marginBottom: '8px' } }, 'Your name appears in the news, on the board room wall and in job offers.'), inp));
+  const optBox = h('div', { id: 'opt-nosack' });
+  const paintOpt = () => { optBox.replaceChildren(toggle('Job security (no sacking)', st.noSack, v => { st.noSack = v; paintOpt(); },
+    'The board can complain, but you can never be sacked. Play however you like. You can change this later in Settings.')); };
+  paintOpt();
+  root.appendChild(card('Career options', optBox));
   root.appendChild(h('div', { class: 'row' },
     h('button', { class: 'btn grow', onclick: () => { st.step = 'home'; paint(root); } }, 'Back'),
     next));
@@ -135,7 +140,7 @@ async function begin(clubId) {
   const b = busy('Loading player database…');
   try {
     await loadPlayers(); b.set('Building the football world… (this takes a few seconds)'); await tick(60);
-    const G = state.newGame(S.data, { userClubId: clubId, managerName: st.name, seed: (Date.now() & 0x7fffffff) });
+    const G = state.newGame(S.data, { userClubId: clubId, managerName: st.name, seed: (Date.now() & 0x7fffffff), noSack: st.noSack });
     setGame(G); b.set('Saving…'); await autosave();
     st.step = 'home'; go('/home'); setTimeout(() => maybeTour(), 700);
   } catch (e) { console.error(e); toast('Failed to create game: ' + (e.message || e), 5000); }

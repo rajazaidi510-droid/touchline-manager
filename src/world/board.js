@@ -100,9 +100,11 @@ export function monthly(G) {
       const conf = c.board.confidence;
       if (c.id === ux) {
         const key = `${G.season}-${G.date.slice(0, 7)}`;
-        if (conf < 10 && g >= 12) { sackUser(G, c); continue; }
+        const safe = !!G.settings?.noSack; // "Job security" career option: the board can grumble but never sacks you
+        if (conf < 10 && g >= 12 && !safe) { sackUser(G, c); continue; }
         if (c.board.warned !== key && g >= 6) {
-          if (conf < 22) { c.board.warned = key; msg(G, { type: 'board', title: 'Board: your position is under threat', body: `Confidence ${conf}%. The board expect you to ${LABEL[c.board.expectation]}; you are ${ordinal(r.pos)}. Results must improve immediately.`, urgent: true }); }
+          if (conf < 22 && safe) { c.board.warned = key; msg(G, { type: 'board', title: 'Board: unhappy with results', body: `Confidence ${conf}%. The board expect you to ${LABEL[c.board.expectation]}; you are ${ordinal(r.pos)}. Your job is protected (job security is on), but they want to see improvement.` }); }
+          else if (conf < 22) { c.board.warned = key; msg(G, { type: 'board', title: 'Board: your position is under threat', body: `Confidence ${conf}%. The board expect you to ${LABEL[c.board.expectation]}; you are ${ordinal(r.pos)}. Results must improve immediately.`, urgent: true }); }
           else if (conf < 38) { c.board.warned = key; msg(G, { type: 'board', title: 'Board: concerns about results', body: `Confidence ${conf}%. Expectation: ${LABEL[c.board.expectation]}. Currently ${ordinal(r.pos)}.` }); }
         }
         if (c.balance < 0 && c.board.finWarn !== key) { c.board.finWarn = key; msg(G, { type: 'board', title: 'Board: club is in debt', body: 'The club balance is negative. Transfer spending is restricted until finances recover.' }); }

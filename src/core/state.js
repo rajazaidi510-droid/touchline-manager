@@ -34,7 +34,7 @@ function fallbackContract(p, club, league, date) {
 }
 
 /** Build a brand new game state from data files. */
-export function newGame(data, { userClubId = null, managerName = 'You', seed = Date.now() } = {}) {
+export function newGame(data, { userClubId = null, managerName = 'You', seed = Date.now(), noSack = false } = {}) {
   R.seed(seed);
   const { players: pdata, world } = data;
   const G = {
@@ -106,6 +106,7 @@ export function newGame(data, { userClubId = null, managerName = 'You', seed = D
     if (k !== 'pool' || true) c.tactic = tactics.defaultTactic(G, c.id) || null;
   }
   G.delegation = { transfers: false, renewals: false, training: false, matches: false };
+  G.settings = { noSack: !!noSack };
   G.pendingOpen = null;
   valuation.weekly(G);
   board.setExpectations(G);
@@ -178,6 +179,7 @@ export async function loadGame(slot = 'auto') {
   R.setState(G.rngState);
   if (!G.delegation) G.delegation = { transfers: false, renewals: false, training: false, matches: false };
   if (G.pendingOpen === undefined) G.pendingOpen = null;
+  if (!G.settings) G.settings = { noSack: false };
   return G;
 }
 /** List save metadata. */
