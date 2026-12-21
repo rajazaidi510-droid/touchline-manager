@@ -4,7 +4,7 @@ import { clamp } from '../core/util.js';
 import { addDays } from '../core/date.js';
 import { posOvr, slotToPos } from './ratings.js';
 import { getRole, defaultRoleFor } from './roles.js';
-import { buildEntries, computeProfile, composites, autoPickLineup, compGroup, isAvailable, slotKind, slotXY, slotFromXY, copySlots, shapeLabel } from './tactics.js';
+import { buildEntries, computeProfile, composites, autoPickLineup, repairSlots, compGroup, isAvailable, slotKind, slotXY, slotFromXY, copySlots, shapeLabel } from './tactics.js';
 import { inMatchAdjust, describeTactic, matchContext, reactToShape } from './ai_tactics.js';
 
 // ---------------------------------------------------------------- tuning constants
@@ -16,7 +16,8 @@ const K = {
   FOUL: 0.06,
   GAP0: 1.3, GAPB: 0.28, GAP_W: { bu: 0.35, pr: 0.35 },
   DAY_SD: 0.5, GK_SD: 0.6, FIN_SD: 0.4, XG_SD: 0.12, CONV_SD: 0.12,
-  COMPACT: 0.08, SH_ATT: 0.7, Z1: 1, Z_MID: 0.05, Z_ATT: 0.09, Z_ATP: 0.0, Z_CV: 0.05, Z_CMP: 0.03, CH: 1, XGM: 1.0, TIE: 0.2, SCORE: 0.18, SH_EXP: 0.6, SH_OVA: 0.12, SH_BIAS: 0.2,
+  COMPACT: 0.08, SH_ATT: 0.7, Z1: 1, Z_MID: 0.05, Z_ATT: 0.09, Z_ATP: 0.0, Z_CV: 0.05, Z_CMP: 0.03, CH: 1, XGM: 1.12, TIE: 0.2, SCORE: 0.18, SH_EXP: 0.6, SH_OVA: 0.12, SH_BIAS: 0.2,
+  CTR_REST: 0.2, CTR_PROG: 0.06, CTR_PRESS: 0.6, CTR_LINE: 0.6, CTR_WT: 0.05, CTR_ADJ: 0.4, DIR_PW: 0.25, DIR_PROG: 0.15,
   XG_CROSS: 0.082, XG_RUN: 0.20, XG_OPEN: 0.060, XG_LONG: 0.025, XG_CORNER: 0.070,
 };
 if (globalThis.__K) Object.assign(K, globalThis.__K); // tuning hook for experiments
@@ -39,7 +40,7 @@ const ZERO_DAY = { all: 0, gk: 0, fin: 0, xg: 0, conv: 0 };
 // Soft nonlinearity on quality z-scores: steeper for elite squads, gentler for the very weakest (EA ratings are compressed at the top).
 const nl = v => v > 0.9 ? 0.9 + (v - 0.9) * 1.3 : v < -1.0 ? -1.0 + (v + 1.0) * 0.6 : v;
 // Residual style/shape corrections (goal-difference per match, measured on forced-style experiments + full-season loop) so no style or back-line is a free lunch.
-const STYLE_ADJ = { possession: 0.16, gegenpress: 0.13, counter: -0.065, park_bus: -0.15, pragmatic: -0.065, wing_play: 0.085, direct: -0.115 };
+const STYLE_ADJ = { possession: 0.16, gegenpress: 0.13, counter: -0.13, park_bus: -0.15, pragmatic: -0.065, wing_play: 0.085, direct: -0.115 };
 const FORM_ADJ = { '3-5-2': -0.14, '3-4-3': 0.06, '3-4-2-1': -0.1, '5-3-2': -0.1, '5-4-1': -0.12, '4-5-1': -0.02, '4-3-3': 0.05, '4-2-3-1': 0.05, '4-4-2': -0.05, '4-4-1-1': 0.01 };
 /** Residual formation adjustment; free ('Custom') formations get the one of their back-line size so a 5-at-the-back sketch is not a free lunch either. */
 function formAdj(tac) {
@@ -74,10 +75,16 @@ function cloneTactic(t) {
 
 function makeTeam(G, clubId, tactic, side, fixture, comp) {
   const club = G.clubs[clubId];
-  let tac = cloneTactic(tactic);
   const date = fixture.date || G.date, group = compGroup(G, fixture);
-  const bad = tac.lineup.some(id => !G.players[id]) || tac.lineup.some(id => G.players[id].clubId !== clubId);
-  if (bad || tac.lineup.length < 11) autoPickLineup(G, clubId, tac, { fast: true, date, compGroup: group });
+  const src = { ...tactic, slots: Array.isArray(tactic.slots) ? tactic.slots.map(x => ({ ...x })) : [], lineup: Array.isArray(tactic.lineup) ? [...tactic.lineup] : [], bench: Array.isArray(tactic.bench) ? [...tactic.bench] : [] };
+  repairSlots(src);
+  // sanitise: 11 distinct, available (not injured / banned in this competition / foreign) players, else repair from the squad like an auto-pick
+  const okp = id => id != null && isAvailable(G.players[id], clubId, date, group);
+  const seen0 = new Set(); let needFix = src.lineup.length !== 11;
+  for (let i = 0; i < 11 && !needFix; i++) { const id = src.lineup[i]; if (!okp(id) || seen0.has(id)) needFix = true; else seen0.add(id); }
+  if (!needFix) { const b = new Set(src.lineup); for (const id of src.bench) { if (!okp(id) || b.has(id)) { needFix = true; break; } b.add(id); } }
+  if (needFix) { src.lineup = src.lineup.slice(0, 11); autoPickLineup(G, clubId, src, { fast: true, fillOnly: true, date, compGroup: group }); }
+  let tac = cloneTactic(src);
   const T = { opp: null, neutral: !!fixture.neutral, side, clubId, club, name: club.short || club.name, base: tac, tac, roster: [], slotR: new Array(11).fill(-1), comp, subsLeft: 5, subPlan: [], subsMade: 0, manDown: 0,
     reds: 0, goals: 0, ents: [], entR: [], dirty: true, subMode: null, adj: 0, label: '' };
   const add = (id, slot) => {
@@ -86,10 +93,18 @@ function makeTeam(G, clubId, tactic, side, fixture, comp) {
     T.roster.push({ id, p, name: p.name, slot, on: slot >= 0, e, tIn: slot >= 0 ? 0 : -1, tOut: -1, goals: 0, assists: 0, kp: 0, shots: 0, sot: 0, xg: 0, saves: 0, tkl: 0, itc: 0, fouls: 0, yc: 0, rc: 0, og: 0, pm: 0, ga: 0, gf: 0, pensWon: 0, pensCon: 0, inj: false, conceded: 0, kind: slot >= 0 ? slotKind(tac.slots[slot].pos) : 'sub' });
     return T.roster.length - 1;
   };
-  for (let i = 0; i < 11; i++) T.slotR[i] = add(tac.lineup[i], i);
+  for (let i = 0; i < 11; i++) { const id = tac.lineup[i]; T.slotR[i] = id != null && G.players[id] && !T.roster.some(r => r.id === id) ? add(id, i) : -1; }
+  T.manDown = T.slotR.filter(r => r < 0).length; // short-handed squad: play with fewer
   const seen = new Set(tac.lineup);
   for (const id of tac.bench) if (!seen.has(id) && G.players[id]) { seen.add(id); add(id, -1); }
   return T;
+}
+
+/** Residual cost/benefit of a counter-attacking instruction (goal-difference units / 2.7): it pays for the side that is the underdog on the day and costs the dominant side that gives up the ball. */
+const qOf = t => (t.raw.bu + t.raw.pr + t.raw.cr + t.raw.dq) / 4;
+function ctrAdj(t) {
+  if (!t.counter || !t.opp || !t.opp.raw || !t.raw) return 0;
+  return -K.CTR_ADJ * clamp(qOf(t) - qOf(t.opp) + 0.2, -0.8, 2.0) / 2.7;
 }
 
 // ---------------------------------------------------------------- gap compression (real-world upset level)
@@ -135,14 +150,14 @@ function rebuild(G, T, comp, opp) {
   { const sm = a => { const m = (a[0] + a[1] + a[2]) / 3; return a.map(v => 0.6 * v + 0.4 * m); }; T.cvE = sm(sh.cover); T.atE = sm(sh.att); }
   T.cvr = sh.cover; T.atr = sh.att; T.atTot = sh.attTot; T.cvTot = sh.coverTot; T.midc = clamp(Math.log(sh.mid), -0.9, 0.6); T.compact = sh.compact;
   T.line = P.line; T.dir = P.dir; T.tempo = P.tempo; T.counter = P.counter;
-  T.rest = clamp(P.rest - 0.055 * (P.ment - 4), 0, 1);
+  T.rest = clamp(P.rest - 0.055 * (P.ment - 4) - K.CTR_REST * P.counter, 0, 1);
   T.ment = P.ment; T.patience = P.patience; T.sweep = P.sweep; T.offTrap = P.offTrap; T.forceOut = P.forceOut; T.noShortGK = P.noShortGK; T.tackling = P.tackling; T.counterPress = P.counterPress;
   T.pz0 = T.pressEff * (0.2 + 0.8 * P.line);          // pressure on the opponent's build-up
   T.pz1 = T.pressEff * (0.5 + 0.5 * P.line);          // pressure in midfield
   const ct = CROSS_MOD[P.crossType] || CROSS_MOD.mixed; T.ct = ct;
   T.wCross = clamp(0.20 + 0.28 * P.wideAtt + 0.10 * P.widthI + 0.2 * P.dir, 0.1, 0.9) * (1 + 0.05 * T.crossQ) * clamp(1 + K.CH * 0.10 * (sh.wide - sh.wideRef), 0.6, 1.5);
   { const f = P.focus, wi = P.widthI; const raw = sh.attRaw; T.chW = [(raw[0] + 0.05) * (f === 'left' ? 1.9 : f === 'right' ? 0.7 : 1) * (1 + 0.2 * wi), (raw[1] + 0.05) * (f === 'center' ? 1.9 : 1) * (1 - 0.2 * wi), (raw[2] + 0.05) * (f === 'right' ? 1.9 : f === 'left' ? 0.7 : 1) * (1 + 0.2 * wi)]; T.chT = T.chW[0] + T.chW[1] + T.chW[2]; }
-  T.wThrough = 0.20 + 0.14 * T.pa + 0.5 * P.counter * 0.35 + 0.6 * P.dir + 0.05 * (P.ment - 4);
+  T.wThrough = 0.20 + 0.14 * T.pa + K.CTR_WT * P.counter + 0.6 * P.dir + 0.05 * (P.ment - 4);
   T.wCut = 0.20 + 0.16 * clamp(P.cutIn, -1, 3) + 0.14 * P.dribbleMore + 0.04 * T.dr;
   T.wLong = 0.06 + 0.11 * P.shootOnSight + 0.03 * (4 - P.ment) * 0 + 0.03 * (1 - clamp(P.patience, 0, 1));
   T.wWork = clamp(P.patience, 0, 1) * 0.55;
@@ -180,7 +195,7 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
   if (!homeTactic || !awayTactic) return null;
   const comp = new Map();
   const T = [makeTeam(G, fixture.home, homeTactic, 0, fixture, comp), makeTeam(G, fixture.away, awayTactic, 1, fixture, comp)];
-  if (!T[0].roster.length || !T[1].roster.length) return null;
+  if (!T[0].roster.length || !T[1].roster.length) return forfeitReport(G, fixture, T);
   const compo = G.comps?.[fixture.compId];
   const neutral = !!fixture.neutral;
   if (neutral) { /* no home advantage */ }
@@ -228,7 +243,7 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
     const at = sh.p.attrs, mt = se.mt;
     const fq = (shotType === 'head' || shotType === 'headS') ? (at.headingAccuracy * 0.5 + at.finishing * 0.2 + at.jumping * 0.15 + at.positioning * 0.15) : (at.finishing * 0.55 + at.composure * 0.2 + at.positioning * 0.1 + at.shotPower * 0.15);
     const fz = ((shotType === 'long' ? at.longShots * 0.6 + at.shotPower * 0.4 : fq) * mt + se.f - 74) / 14 + A.day.fin;
-    xg *= clamp(1 - 0.05 * D.dq + 0.03 * A.cr + 0.04 * A.ha, 0.8, 1.25) * lgF * Math.exp(A.adj - D.adj + A.day.xg) * K.XGM * clamp(Math.exp(shRaw - K.SH_BIAS), 0.6, 1.9);
+    xg *= clamp(1 - 0.05 * D.dq + 0.03 * A.cr + 0.04 * A.ha, 0.8, 1.25) * lgF * Math.exp(A.adj - D.adj + ctrAdj(A) - ctrAdj(D) + A.day.xg) * K.XGM * clamp(Math.exp(shRaw - K.SH_BIAS), 0.6, 1.9);
     if (clock > 3000) { const gdn = score[a] - score[1 - a]; xg *= gdn < 0 ? 1 + K.SCORE * Math.min(2, -gdn) : gdn > 0 ? 1 - K.SCORE * Math.min(2, gdn) : clock > 3900 ? 1 - K.TIE : 1; }
     const gz = D.gkz;
     const xgAdj = clamp(xg * clamp(1 + 0.22 * fz, 0.55, 1.6) * clamp(1 - 0.17 * gz, 0.6, 1.4), 0.002, 0.95);
@@ -477,7 +492,7 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
         const pLong = clamp(A.dir + (flag === 5 ? A.noShortGKopp(D) : 0), 0.02, 0.9);
         if (R.next() < pLong) {
           dt = 6; sa.passes += 1; sa.long++;
-          const pw = clamp(0.40 + 0.17 * (A.aeA - D.aeD * 0.85) - 0.03 * (D.line - 0.5), 0.2, 0.7);
+          const pw = clamp(0.40 + 0.17 * (A.aeA - D.aeD * 0.85) - 0.03 * (D.line - 0.5) - K.DIR_PW * (A.dir - 0.2), 0.2, 0.7);
           if (R.next() < pw) { sa.passesOk += 1; if (R.next() < 0.5) { zone = 2; flag = 4; } else { zone = 1; flag = 4; } z2n = 0; }
           else { sd.def01++; sd.tkl++; give(1 - att, 1, 0); }
         } else {
@@ -493,11 +508,11 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
       if (zone === 1) {
         dt = 13; const np = 2; sa.passes += np; sa.pass01 += np;
         const pLose = clamp(K.P_LOSE1 + 0.12 * (D.pz1 - 0.42) - 0.045 * A.pr - 0.02 * A.bu + 0.009 * (A.ment - 4) + (flag === 4 ? 0.05 : 0) + 0.02 * recycle - 0.012 * A.ha - K.Z1 * (K.Z_MID * midD(A.midc - D.midc) - K.Z_CMP * D.compact + K.Z_ATT * Math.log(clamp(A.atTot, 0.4, 2.2))), 0.07, 0.4);
-        const pProg = clamp(K.P_PROG + 0.055 * A.cr - 0.045 * D.dq - 0.10 * (1 - D.line) + 0.018 * (A.ment - 4) + 0.03 * (A.tempo - 1) / 0.14 - 0.02 * recycle + 0.02 * A.ha + K.Z1 * (K.Z_MID * midD(A.midc - D.midc) + K.Z_ATP * Math.log(clamp(A.atTot, 0.4, 2.2)) - K.Z_CV * Math.log(clamp(D.cvTot, 0.3, 1.6))), 0.12, 0.62);
+        const pProg = clamp(K.P_PROG + 0.055 * A.cr - 0.045 * D.dq - 0.10 * (1 - D.line) + 0.018 * (A.ment - 4) + 0.03 * (A.tempo - 1) / 0.14 - K.CTR_PROG * A.counter - K.DIR_PROG * (A.dir - 0.2) - 0.02 * recycle + 0.02 * A.ha + K.Z1 * (K.Z_MID * midD(A.midc - D.midc) + K.Z_ATP * Math.log(clamp(A.atTot, 0.4, 2.2)) - K.Z_CV * Math.log(clamp(D.cvTot, 0.3, 1.6))), 0.12, 0.62);
         const r = R.next();
         if (r < pLose) {
           sa.passesOk += 1; sd.def01++; if (R.next() < 0.5) sd.tkl++; else sd.itc++;
-          const pc = clamp(D.counter * (0.20 + 0.40 * (1 - A.rest)) * (1 - 0.3 * A.counterPress) + 0.04 * (1 - A.rest), 0, 0.7);
+          const pc = clamp(D.counter * (0.20 + 0.40 * (1 - A.rest)) * (1 - 0.3 * A.counterPress) * (1 - K.CTR_PRESS * D.pressEff) * (1 + K.CTR_LINE * (A.line - 0.4)) + 0.04 * (1 - A.rest), 0, 0.7);
           if (R.next() < pc) { sd.counters++; give(1 - att, 2, 1); } else give(1 - att, 1, 0);
         } else if (r < pLose + pProg) { sa.passesOk += np; zone = 2; z2n = 0; if (flag !== 4) flag = 0; }
         else { sa.passesOk += np; recycle++; dt = 14; }
@@ -582,6 +597,17 @@ export function simulate(G, fixture, homeTactic, awayTactic, opts = {}) {
     if (needWinner && !twoLegAgg && !winner) winner = null;
   }
   return buildReport(G, fixture, T, st, score, events, { et, pens, winner, clock, fin90, minsEnd: et ? 120 : 90, aggBefore, twoLegAgg, userSide });
+}
+
+/** A side with no registered players cannot play: the fixture is awarded 3-0 to the other side (home loses if both are empty). */
+function forfeitReport(G, fixture, T) {
+  const homeWins = T[0].roster.length > 0 && !T[1].roster.length;
+  const emptySide = () => ({ poss: 50, shots: 0, sot: 0, xg: 0, passes: 0, passPct: 0, tackles: 0, interceptions: 0, fouls: 0, corners: 0, offsides: 0, ppda: 0, fieldTilt: 50, bigChances: 0, yellows: 0, reds: 0, saves: 0, crosses: 0, blocked: 0, highTurnovers: 0, counters: 0, headXg: 0, runXg: 0, setPieceXg: 0 });
+  const forfeitTac = { formation: '-', shape: '-', mentality: 4, block: 'mid', press: 3, line: 'standard', passing: 'mixed', tempo: 'normal', width: 'normal', counter: false, label: 'Forfeit', finalLabel: 'Forfeit' };
+  const hg = homeWins ? 3 : 0, ag = homeWins ? 0 : 3;
+  const winner = (fixture.ko || fixture.firstLegId) ? (homeWins ? T[0].clubId : T[1].clubId) : null;
+  return { fixtureId: fixture.id, hg, ag, et: false, pens: null, winner, events: [], stats: { home: emptySide(), away: emptySide() }, ratings: {}, motm: null,
+    lineups: { home: { xi: [], subsUsed: [] }, away: { xi: [], subsUsed: [] } }, tacticsUsed: { home: forfeitTac, away: forfeitTac }, analysis: [`${(homeWins ? T[1] : T[0]).name} could not field a team: the match was awarded 3-0.`], injuries: [], cards: [], minutes: {}, fatigue: {}, meta: { goals90: [hg, ag], forfeit: true } };
 }
 
 function mkStats() {

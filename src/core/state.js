@@ -2,7 +2,7 @@
 import { R, hash01 } from './rng.js';
 import { age } from './date.js';
 import { clamp } from './util.js';
-import { formulaOvr, defaultFamiliarity, ovr } from '../engine/ratings.js';
+import { formulaOvr, defaultFamiliarity, ovr, ATTR_KEYS, POSITIONS } from '../engine/ratings.js';
 import * as tactics from '../engine/tactics.js';
 import * as calendar from '../world/calendar.js';
 import * as board from '../world/board.js';
@@ -59,7 +59,7 @@ export function newGame(data, { userClubId = null, managerName = 'You', seed = D
   }
   const K = pdata.attrKeys;
   for (const row of pdata.players) {
-    const [id, first, last, common, natId, born, foot, wf, sm, pos, alt, clubId, eaOvr, av, traits] = row;
+    const [id, first, last, common, natId, born, foot, wf, sm, pos, alt, clubId, eaOvr, av, traits, gen] = row;
     if (!G.clubs[clubId]) continue;
     const attrs = {}; K.forEach((k, i) => { attrs[k] = av[i]; });
     const p = {
@@ -67,7 +67,7 @@ export function newGame(data, { userClubId = null, managerName = 'You', seed = D
       fam: defaultFamiliarity(pos, alt), attrs, traits, ovrOffset: 0, pot: 0, form: 0, ratings: [], fitness: 100, sharpness: 70,
       injury: null, bans: {}, yellows: {}, clubId, contract: null, loan: null, retrain: null, value: 0,
       season: { apps: 0, starts: 0, mins: 0, goals: 0, assists: 0, cs: 0, yc: 0, rc: 0, ratingSum: 0, motm: 0 },
-      career: [], intl: { caps: 0, goals: 0 }, retiring: false, listed: false, generated: false,
+      career: [], intl: { caps: 0, goals: 0 }, retiring: false, listed: false, generated: !!gen,
     };
     p.ovrOffset = Math.round((eaOvr - formulaOvr(attrs, pos)) * 10) / 10;
     p.pot = initialPotential(id, eaOvr, age(born, START_DATE));
@@ -88,6 +88,11 @@ export function newGame(data, { userClubId = null, managerName = 'You', seed = D
       c.managerId = id;
     }
   }
+  // real head-coach names where the data has them
+  for (const wc of world.clubs) {
+    const c = G.clubs[wc.id]; const m = c && G.managers[c.managerId];
+    if (wc.manager && m && !m.isUser) m.name = wc.manager;
+  }
   // user manager
   G.managers.m0 = { id: 'm0', name: managerName, natId: null, age: 40, clubId: userClubId, reputation: userClubId ? Math.max(30, G.clubs[userClubId].prestige - 15) : 30,
     style: 'pragmatic', flex: 1, attack: 15, defence: 15, youth: 15, manMgmt: 15, preferredFormations: ['4-3-3'], history: [], isUser: true };
@@ -106,7 +111,7 @@ export function newGame(data, { userClubId = null, managerName = 'You', seed = D
   board.setExpectations(G);
   calendar.buildSeason(G);
   G.inbox.push({ id: G.nextIds.msg++, date: G.date, type: 'welcome', title: userClubId ? `Welcome to ${G.clubs[userClubId].name}` : 'Welcome',
-    body: userClubId ? `The board expects: ${G.clubs[userClubId].board.expectation}. Preseason starts now and the summer window is open until 1 September.` : '', read: false });
+    body: userClubId ? `The board expects you to ${({ title: 'win the league', ucl: 'qualify for the Champions League', europe: 'qualify for Europe', top_half: 'finish in the top half', mid: 'finish mid-table', survive: 'avoid relegation', promotion: 'win promotion' })[G.clubs[userClubId].board.expectation] || 'do well'}. Preseason starts now and the summer window is open until 1 September.` : '', read: false });
   G.rngState = R.getState();
   return G;
 }
@@ -121,11 +126,13 @@ function clubColors(id) {
 
 // ---------- persistence ----------
 const isBrowser = typeof indexedDB !== 'undefined';
+let _db = null;
 function idb() {
+  if (_db) return Promise.resolve(_db);
   return new Promise((res, rej) => {
     const r = indexedDB.open('touchline', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('saves');
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    r.onsuccess = () => { _db = r.result; _db.onclose = () => { _db = null; }; res(_db); }; r.onerror = () => rej(r.error);
   });
 }
 async function gzip(str) {
@@ -142,7 +149,7 @@ async function gunzip(data) {
 export async function saveGame(G, slot = 'auto') {
   G.rngState = R.getState();
   const meta = { slot, date: G.date, club: G.userClubId ? G.clubs[G.userClubId].name : 'Unemployed', manager: G.managers[G.userManagerId]?.name, savedAt: new Date().toISOString() };
-  const json = JSON.stringify(G);
+  const json = JSON.stringify(packState(G));
   if (isBrowser) {
     const body = await gzip(json);
     const db = await idb();
@@ -165,7 +172,10 @@ export async function loadGame(slot = 'auto') {
     if (!fs.existsSync(`saves/${slot}.json.gz`)) return null; rec = JSON.parse(zlib.gunzipSync(fs.readFileSync(`saves/${slot}.json.gz`)).toString());
   }
   if (!rec) return null;
-  const G = JSON.parse(rec.json); R.setState(G.rngState);
+  let G;
+  try { G = unpackState(JSON.parse(rec.json)); } catch (e) { throw new Error('This save file is damaged and cannot be loaded.'); }
+  if (!G || !G.players || !G.clubs || !G.date) throw new Error('This save file is damaged and cannot be loaded.');
+  R.setState(G.rngState);
   if (!G.delegation) G.delegation = { transfers: false, renewals: false, training: false, matches: false };
   if (G.pendingOpen === undefined) G.pendingOpen = null;
   return G;
@@ -183,4 +193,32 @@ export async function listSaves() {
 export async function deleteSave(slot) {
   if (isBrowser) { const db = await idb(); return new Promise(res => { const tx = db.transaction('saves', 'readwrite'); tx.objectStore('saves').delete(slot); tx.oncomplete = res; }); }
   const fs = await import('node:fs'); try { fs.unlinkSync(`saves/${slot}.json.gz`); } catch {}
+}
+
+// ---------- compact save encoding ----------
+// Player attribute / familiarity / season-stat objects are stored as arrays in a fixed key order
+// (cuts the save roughly in half and makes JSON.stringify much faster on phones).
+const SEASON_KEYS = ['apps', 'starts', 'mins', 'goals', 'assists', 'cs', 'yc', 'rc', 'ratingSum', 'motm'];
+const sameKeys = (o, keys) => { if (!o || typeof o !== 'object' || Array.isArray(o)) return false; let n = 0; for (const k in o) { n++; } if (n !== keys.length) return false; for (const k of keys) if (!(k in o)) return false; return true; };
+function packState(G) {
+  const players = {};
+  for (const id in G.players) {
+    const p = G.players[id]; const q = { ...p };
+    if (sameKeys(p.attrs, ATTR_KEYS)) q.attrs = ATTR_KEYS.map(k => p.attrs[k]);
+    if (sameKeys(p.fam, POSITIONS)) q.fam = POSITIONS.map(k => p.fam[k]);
+    if (sameKeys(p.season, SEASON_KEYS)) q.season = SEASON_KEYS.map(k => p.season[k]);
+    players[id] = q;
+  }
+  return { ...G, players, __pack: { v: 1, attrs: ATTR_KEYS, fam: POSITIONS, season: SEASON_KEYS } };
+}
+function unpackState(G) {
+  const pk = G && G.__pack; if (!pk) return G;
+  const obj = (arr, keys) => { const o = {}; keys.forEach((k, i) => { o[k] = arr[i]; }); return o; };
+  for (const id in G.players) {
+    const p = G.players[id];
+    if (Array.isArray(p.attrs)) p.attrs = obj(p.attrs, pk.attrs);
+    if (Array.isArray(p.fam)) p.fam = obj(p.fam, pk.fam);
+    if (Array.isArray(p.season)) p.season = obj(p.season, pk.season);
+  }
+  delete G.__pack; return G;
 }

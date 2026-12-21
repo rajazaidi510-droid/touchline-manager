@@ -225,7 +225,7 @@ test('customFromFormation copies the formation with x/y and validates; setSlotXY
   const id = cid('Arsenal'); const t = tac.customFromFormation(JSON.parse(JSON.stringify(G.clubs[id].tactic)));
   assert.equal(t.formation, 'Custom'); t.slots.forEach(s => assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y)));
   assert.deepEqual(tac.validateTactic(G, id, t), []);
-  const k = t.slots.findIndex(s => s.pos === 'LW'); tac.setSlotXY(t, k, 50, 55); assert.equal(t.slots[k].pos, 'CM'); assert.ok(roles.roleAllowed('CM', t.slots[k].role, t.slots[k].duty));
+  const k = t.slots.findIndex(s => ['LW', 'RW', 'LM', 'RM', 'LWB', 'RWB'].includes(s.pos)); assert.ok(k >= 0); tac.setSlotXY(t, k, 50, 55); assert.equal(t.slots[k].pos, 'CM'); assert.ok(roles.roleAllowed('CM', t.slots[k].role, t.slots[k].duty));
   assert.deepEqual(tac.validateTactic(G, id, t), []); assert.equal(tac.shapeLabel(tac.customFromFormation({ formation: '4-3-3', slots: tac.FORMATIONS['4-3-3'].slots.map(s => ({ ...s })) })), '4-3-3');
 });
 test('validateTactic: exactly one goalkeeper slot, valid coordinates', () => {
@@ -292,6 +292,42 @@ test('league calibration holds: goals per game, result split, 0-0 share', () => 
   const ids = G.leagues.ENG1.clubIds; let n = 0, g = 0, hw = 0, dr = 0, z = 0;
   for (let i = 0; i < 1200; i++) { const h = R.pick(ids); let a = R.pick(ids); while (a === h) a = R.pick(ids); const f = fx(h, a); const r = match.simulate(G, f, ai.chooseMatchTactic(G, h, f), ai.chooseMatchTactic(G, a, f), {}); n++; g += r.hg + r.ag; if (r.hg > r.ag) hw++; else if (r.hg === r.ag) dr++; if (!r.hg && !r.ag) z++; }
   assert.ok(g / n > 2.5 && g / n < 3.1, 'goals ' + g / n); assert.ok(hw / n > 0.40 && hw / n < 0.52, 'home ' + hw / n); assert.ok(dr / n > 0.20 && dr / n < 0.31, 'draw ' + dr / n); assert.ok(z / n > 0.04 && z / n < 0.11, '0-0 ' + z / n);
+});
+
+console.log('availability / robustness');
+const sim = (h, a, th, ta, extra = {}, o = {}) => match.simulate(G, fx(h, a, extra), th, ta, o);
+test('banned players never play, and a ban is served (decremented) through applyReport', () => {
+  const H = cid('Arsenal'), A = cid('Brentford'); const cp = JSON.parse(JSON.stringify(G.clubs[H].tactic));
+  const f = fx(H, A, { compId: 'ENG1-2026' }); const grp = tac.compGroup(G, f);
+  const star = G.players[cp.lineup[3]]; star.bans = { [grp]: 2 };
+  try {
+    for (let i = 0; i < 20; i++) { const r = match.simulate(G, f, cp, null, {}); assert.ok(!r.lineups.home.xi.includes(star.id) && !(star.id in r.minutes), 'banned player played'); assert.equal(r.lineups.home.xi.length, 11); assert.equal(new Set(r.lineups.home.xi).size, 11); }
+    const r = match.simulate(G, f, cp, null, {}); const before = star.bans[grp]; match.applyReport(G, f, r); assert.equal(star.bans[grp], before - 1, 'ban decremented');
+  } finally { delete star.bans; }
+});
+test('duplicate, short and long lineups are repaired to 11 distinct available players', () => {
+  const H = cid('Arsenal'), A = cid('Brentford'); const base = () => JSON.parse(JSON.stringify(G.clubs[H].tactic));
+  const t1 = base(); t1.lineup[4] = t1.lineup[5];
+  const t2 = base(); t2.slots.pop(); t2.lineup.pop();
+  const t3 = base(); t3.slots.push({ pos: 'ST', role: 'poacher', duty: 'At' }); t3.lineup.push(t3.bench[0]);
+  const t4 = base(); t4.lineup[2] = null; t4.lineup[6] = 99999999;
+  for (const t of [t1, t2, t3, t4]) { const r = sim(H, A, t, null); assert.ok(r); const xi = r.lineups.home.xi; assert.equal(xi.length, 11); assert.equal(new Set(xi).size, 11); for (const id of xi) assert.equal(G.players[id].clubId, H); }
+  const t5 = base(); t5.slots.pop(); t5.lineup.pop(); assert.doesNotThrow(() => tac.autoPickLineup(G, H, t5, { fillOnly: true })); assert.equal(t5.lineup.length, 11);
+});
+test('injured starters are replaced; unknown clubs, tiny squads and empty squads do not break the engine', () => {
+  const H = cid('Arsenal'), A = cid('Brentford'); const t = JSON.parse(JSON.stringify(G.clubs[H].tactic)); const inj = G.players[t.lineup[3]]; inj.injury = { type: 'x', until: '2099-01-01' };
+  try { const r = sim(H, A, t, null); assert.ok(!(inj.id in r.minutes)); } finally { delete inj.injury; }
+  assert.doesNotThrow(() => ai.chooseMatchTactic(G, H, { id: 1, date: G.date, home: H, away: 987654321 }));
+  assert.equal(sim(H, 987654321, null, null), null);
+  const ids = G.clubs[A].playerIds, keep = ids.slice(0, 8); G.clubs[A].playerIds = keep; for (const id of ids.slice(8)) G.players[id].clubId = null;
+  try { const r = sim(H, A, null, null); assert.ok(r && r.lineups.away.xi.length <= 8 && r.lineups.away.xi.length > 0); for (const id of keep) G.players[id].clubId = null; G.clubs[A].playerIds = []; const f = sim(H, A, null, null); assert.ok(f && f.hg === 3 && f.ag === 0 || f.winner === H || (f.hg > f.ag)); assert.ok(f.meta.forfeit); const g = sim(A, H, null, null); assert.ok(g.ag === 3 && g.hg === 0); } finally { G.clubs[A].playerIds = ids; for (const id of ids) G.players[id].clubId = A; }
+});
+test('counter instruction is no free lunch: gain over default vs equal side stays small', () => {
+  const H = cid('Brentford'), A = cid('Fulham'); const th = JSON.parse(JSON.stringify(G.clubs[H].tactic)); const ta = G.clubs[A].tactic;
+  let d0 = 0, d1 = 0; const n = 250;
+  for (let i = 0; i < n; i++) { const a = JSON.parse(JSON.stringify(th)); a.ip.counter = false; const b = JSON.parse(JSON.stringify(th)); b.ip.counter = true;
+    const r0 = sim(H, A, a, ta, {}, { userClubId: H }), r1 = sim(H, A, b, ta, {}, { userClubId: H }); d0 += r0.hg - r0.ag; d1 += r1.hg - r1.ag; }
+  assert.ok((d1 - d0) / n < 0.5, 'counter gain ' + ((d1 - d0) / n).toFixed(2));
 });
 
 test('quicksim returns plausible results incl. KO handling', () => {

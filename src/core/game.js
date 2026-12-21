@@ -79,7 +79,8 @@ export function playUserMatch(G, fixtureId, userTactic) {
   const f = G.fixtures[fixtureId];
   if (!f || f.result) return null;
   // matches delegated to the assistant: the AI picks lineup and tactic like for any other club
-  const t = G.delegation?.matches ? null : (userTactic || prepareUserTactic(G));
+  if (!G.delegation?.matches) { if (userTactic) { G.clubs[G.userClubId].tactic = userTactic; } prepareUserTactic(G, f); }
+  const t = G.delegation?.matches ? null : G.clubs[G.userClubId].tactic;
   R.setState(G.rngState);
   const rep = playFixture(G, f, t);
   G.rngState = R.getState();
@@ -144,11 +145,14 @@ export function continueUntilEvent(G, maxDays = 120) {
 }
 
 /** Ensure the user's tactic has a valid lineup before a match (auto-fills gaps from injuries/bans). */
-export function prepareUserTactic(G) {
+export function prepareUserTactic(G, fixture = null) {
   const c = G.clubs[G.userClubId]; if (!c) return null;
   if (!c.tactic) c.tactic = tactics.defaultTactic(G, c.id);
-  const errs = tactics.validateTactic(G, c.id, c.tactic);
-  if (errs && errs.length) tactics.autoPickLineup(G, c.id, c.tactic, { date: G.date, fillOnly: true });
+  const f = fixture || userFixtureToday(G);
+  const compGroup = f ? tactics.compGroup(G, f) : null;
+  const date = f ? f.date : G.date;
+  const errs = tactics.validateTactic(G, c.id, c.tactic, { compGroup, date });
+  if (errs && errs.length) tactics.autoPickLineup(G, c.id, c.tactic, { date, fillOnly: true, compGroup });
   return c.tactic;
 }
 
@@ -165,16 +169,20 @@ export function migrate(G) {
  * the game does NOT stop for urgent messages unless opts.stopOnUrgent. Used by "holiday" and "skip to date".
  * Returns { days, stopped, reason, summary:{results, transfersIn, transfersOut, injuries, messages} }.
  */
-function* runUntilGen(G, untilDate, { onProgress, shouldStop, stopOnUrgent = false, holiday = false } = {}) {
+function* runUntilGen(G, untilDate, { onProgress, onCheckpoint, shouldStop, stopOnUrgent = false, holiday = false } = {}) {
   migrate(G);
+  if (typeof untilDate !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(untilDate) || new Date(untilDate + 'T00:00:00Z').toISOString().slice(0, 10) !== untilDate)
+    return { days: 0, stopped: true, reason: 'invalid_date', summary: { from: G.date, results: [], transfersIn: [], transfersOut: [], injuries: [], messages: 0 } };
+  const maxDate = addDays(G.date, 3 * 365);
+  if (untilDate > maxDate) untilDate = maxDate; // hard cap: never run more than 3 years in one go
   const uc = G.userClubId;
   const summary = { from: G.date, results: [], transfersIn: [], transfersOut: [], injuries: [], messages: 0 };
   const squadBefore = uc ? new Set(G.clubs[uc].playerIds || []) : new Set();
   const inboxBefore = G.inbox.length ? G.inbox[G.inbox.length - 1].id : -1;
-  const prevMatches = G.delegation.matches;
+  const prevMatches = G.delegation.matches, prevRenewals = G.delegation.renewals;
   let days = 0, stopped = false, reason = 'reached';
   try {
-    if (holiday) G.delegation.matches = true;
+    if (holiday) { G.delegation.matches = true; G.delegation.renewals = true; }
     while (G.date < untilDate) {
       if (shouldStop && shouldStop()) { stopped = true; reason = 'user'; break; }
       const uf = userFixtureToday(G);
@@ -189,9 +197,10 @@ function* runUntilGen(G, untilDate, { onProgress, shouldStop, stopOnUrgent = fal
       if (holiday) for (const m of G.inbox) if (m.id > inboxBefore && m.urgent && !m.read && !m.actions?.length) m.read = true;
       if (stopOnUrgent && G.pendingOpen != null) { stopped = true; reason = 'inbox'; break; }
       if (onProgress && days % 3 === 0) onProgress({ date: G.date, days });
+      if (onCheckpoint && days % 28 === 0) yield { checkpoint: true, days };
       yield days;
     }
-  } finally { G.delegation.matches = prevMatches; }
+  } finally { G.delegation.matches = prevMatches; G.delegation.renewals = prevRenewals; }
   if (uc && G.clubs[uc]) {
     const after = new Set(G.clubs[uc].playerIds || []);
     for (const id of after) if (!squadBefore.has(id)) summary.transfersIn.push(id);
@@ -208,7 +217,10 @@ function runUntil(G, untilDate, opts) { const it = runUntilGen(G, untilDate, opt
 /** Async version that yields to the browser every ~30 ms so the UI can repaint and the Stop button works. */
 async function runUntilAsync(G, untilDate, opts) {
   const it = runUntilGen(G, untilDate, opts); let r, t = Date.now();
-  while (!(r = it.next()).done) if (Date.now() - t > 30) { await new Promise(res => setTimeout(res, 0)); t = Date.now(); }
+  while (!(r = it.next()).done) {
+    if (r.value && r.value.checkpoint && opts.onCheckpoint) { try { await opts.onCheckpoint(G); } catch (e) { /* autosave failure must not stop the run */ } }
+    if (Date.now() - t > 30) { await new Promise(res => setTimeout(res, 0)); t = Date.now(); }
+  }
   return r.value;
 }
 export const holidayAsync = (G, untilDate, opts = {}) => runUntilAsync(G, untilDate, { ...opts, holiday: true });

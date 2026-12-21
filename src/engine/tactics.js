@@ -161,11 +161,30 @@ function condPenalty(p, rotate) {
   return Math.max(0, 92 - f) * (rotate ? 0.45 : 0.22) + Math.max(0, 84 - f) * (rotate ? 0.55 : 0.4) + Math.max(0, 65 - s) * 0.07;
 }
 
+/** Make tactic.slots exactly 11 entries with one keeper (pad from the formation / a 4-3-3, drop surplus outfield slots). Mutates and returns the tactic. */
+export function repairSlots(tactic) {
+  if (!tactic) return tactic;
+  if (!Array.isArray(tactic.slots)) tactic.slots = [];
+  tactic.slots = tactic.slots.filter(s => s && typeof s === 'object');
+  if (tactic.slots.length === 11) return tactic;
+  const ref = (FORMATIONS[tactic.formation] || FORMATIONS['4-3-3']).slots;
+  while (tactic.slots.length > 11) { // drop surplus: last non-keeper slot
+    let k = tactic.slots.length - 1; if (tactic.slots[k].pos === 'GK' && k > 0) k--;
+    tactic.slots.splice(k, 1);
+  }
+  const have = new Set(tactic.slots.map(s => s.pos));
+  for (const r of ref) { if (tactic.slots.length >= 11) break; if (r.pos === 'GK' && have.has('GK')) continue; tactic.slots.push({ pos: r.pos, role: r.role, duty: r.duty }); }
+  while (tactic.slots.length < 11) tactic.slots.push({ pos: 'CM', role: defaultRoleFor('CM'), duty: 'Su' });
+  if (Array.isArray(tactic.lineup)) tactic.lineup = tactic.lineup.slice(0, 11);
+  return tactic;
+}
+
 /** Fill tactic.lineup/bench (and takers) from the club's available players. opts: {rotate, date, fillOnly, compGroup, fast, assignRoles, rotateAmount}. Mutates and returns the tactic. */
 export function autoPickLineup(G, clubId, tactic, opts = {}) {
   const club = G.clubs[clubId]; if (!club) return tactic;
   const date = opts.date || G.date; const group = opts.compGroup || null;
   if (!tactic) tactic = defaultTactic(G, clubId, null, { noPick: true });
+  repairSlots(tactic);
   const slots = tactic.slots;
   const cands = [];
   for (const id of club.playerIds) { const p = G.players[id]; if (isAvailable(p, clubId, date, group)) cands.push(p); }
@@ -500,13 +519,13 @@ export function tacticProfile(G, clubId, tactic, opts = {}) {
 }
 
 // ---------------------------------------------------------------- squad strength (cached per day)
-/** Probable-XI strength (avg position rating + form) for a club in a given formation; cached per day. */
+/** Probable-XI strength (avg position rating + form) for a club in a given formation; cached per calendar day (never by time since first built, so save/load stays deterministic). */
 export function teamStrength(G, clubId, formation = null) {
   const club = G.clubs[clubId]; if (!club) return 60;
   const c = cache(G); const fid = formation || club.tactic?.formation || '4-3-3';
   const key = clubId + '|' + fid; const hit = c.squad.get(key);
   const dn = dayNum(G.date);
-  if (hit && dn - hit.dn < 7 && dn >= hit.dn && hit.n === club.playerIds.length) return hit.v;
+  if (hit && dn === hit.dn && hit.n === club.playerIds.length) return hit.v; // keyed by calendar day only: a reloaded save recomputes exactly what the live game would
   const F0 = FORMATIONS[fid] || (fid === 'Custom' && club.tactic?.slots?.length === 11 ? { id: 'Custom', slots: club.tactic.slots } : FORMATIONS['4-3-3']);
   const tmp = { formation: F0.id, slots: copySlots(F0.slots), lineup: [], bench: [], ip: {}, oop: {}, takers: {} };
   autoPickLineup(G, clubId, tmp, { fast: true, date: G.date });
@@ -515,11 +534,11 @@ export function teamStrength(G, clubId, formation = null) {
   const v = n ? s / n : 50; c.squad.set(key, { dn, n: club.playerIds.length, v });
   return v;
 }
-/** Best formation (from a candidate list) for the squad; cached for ~3 weeks. */
+/** Best formation (from a candidate list) for the squad; cached per calendar day. */
 export function bestFormationFor(G, clubId, candidates) {
   const c = cache(G); const key = clubId + '|' + candidates.join(','); const hit = c.form.get(key);
   const dn = dayNum(G.date);
-  if (hit && dn - hit.dn < 28 && dn >= hit.dn) return hit.f;
+  if (hit && dn === hit.dn) return hit.f;
   let best = candidates[0], bv = -1e9;
   candidates.forEach((f, i) => { const v = teamStrength(G, clubId, f) + (i === 0 ? 0.6 : i === 1 ? 0.2 : 0); if (v > bv) { bv = v; best = f; } });
   c.form.set(key, { dn, f: best }); return best;

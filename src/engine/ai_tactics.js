@@ -25,6 +25,7 @@ const elite = (G, clubId, formation = null) => { const c = dget(G, clubId); retu
 /** Compute the matchup context for a club: caution C (-1 attack .. +1 park the bus), power gap, eliteness. */
 export function matchContext(G, clubId, fixture) {
   const club = dget(G, clubId), mgr = G.managers?.[club.managerId];
+  if (fixture && (!dget(G, fixture.home) || !dget(G, fixture.away))) fixture = null;
   const home = fixture ? fixture.home === clubId : true, neutral = !!fixture?.neutral;
   const oppId = fixture ? (home ? fixture.away : fixture.home) : clubId;
   const own = power(G, clubId), opp = oppId === clubId ? own : power(G, oppId);
@@ -75,6 +76,7 @@ function shiftDuty(slot, dir) {
 /** Choose the tactic an AI club uses for a fixture, adapting style, block, press, formation, roles and lineup to the opponent and situation. */
 export function chooseMatchTactic(G, clubId, fixture, opts = {}) {
   const club = dget(G, clubId); if (!club) return null;
+  if (fixture && (!dget(G, fixture.home) || !dget(G, fixture.away))) fixture = null; // unknown opponent: pick a neutral, balanced approach
   const mgr = G.managers?.[club.managerId];
   const style = mgr?.style && STYLE_BASE[mgr.style] ? mgr.style : 'pragmatic';
   const flex = clamp(mgr?.flex ?? 0.6, 0, 1);
