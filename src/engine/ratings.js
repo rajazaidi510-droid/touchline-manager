@@ -82,9 +82,11 @@ export function posSimilarity(a, b) {
 }
 
 /** Raw attribute-formula rating for a generic position (no offset/familiarity). */
+const WC = {}; // precompiled [keys[], weights[]] per weight set (for..in in the hot path is slow)
+function compiled(name) { let c = WC[name]; if (!c) { const w = W[name]; c = WC[name] = [Object.keys(w), Object.values(w)]; } return c; }
 export function formulaOvr(attrs, pos) {
-  const w = W[POS_W[pos] || 'CM']; let s = 0;
-  for (const a in w) s += (attrs[a] || 0) * w[a];
+  const c = compiled(POS_W[pos] || 'CM'); const k = c[0], w = c[1]; let s = 0;
+  for (let i = 0; i < k.length; i++) s += (attrs[k[i]] || 0) * w[i];
   return s;
 }
 

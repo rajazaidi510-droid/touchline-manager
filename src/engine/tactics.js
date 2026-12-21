@@ -525,7 +525,7 @@ export function teamStrength(G, clubId, formation = null) {
   const c = cache(G); const fid = formation || club.tactic?.formation || '4-3-3';
   const key = clubId + '|' + fid; const hit = c.squad.get(key);
   const dn = dayNum(G.date);
-  if (hit && dn === hit.dn && hit.n === club.playerIds.length) return hit.v; // keyed by calendar day only: a reloaded save recomputes exactly what the live game would
+  if (hit && Math.floor((dn + 3) / 7) === Math.floor((hit.dn + 3) / 7) && hit.n === club.playerIds.length) return hit.v; // same calendar week (Mon-Sun): fixed schedule, so save/load stays deterministic // keyed by calendar day only: a reloaded save recomputes exactly what the live game would
   const F0 = FORMATIONS[fid] || (fid === 'Custom' && club.tactic?.slots?.length === 11 ? { id: 'Custom', slots: club.tactic.slots } : FORMATIONS['4-3-3']);
   const tmp = { formation: F0.id, slots: copySlots(F0.slots), lineup: [], bench: [], ip: {}, oop: {}, takers: {} };
   autoPickLineup(G, clubId, tmp, { fast: true, date: G.date });
@@ -538,7 +538,7 @@ export function teamStrength(G, clubId, formation = null) {
 export function bestFormationFor(G, clubId, candidates) {
   const c = cache(G); const key = clubId + '|' + candidates.join(','); const hit = c.form.get(key);
   const dn = dayNum(G.date);
-  if (hit && dn === hit.dn) return hit.f;
+  if (hit && Math.floor((dn + 3) / 7) === Math.floor((hit.dn + 3) / 7)) return hit.f;
   let best = candidates[0], bv = -1e9;
   candidates.forEach((f, i) => { const v = teamStrength(G, clubId, f) + (i === 0 ? 0.6 : i === 1 ? 0.2 : 0); if (v > bv) { bv = v; best = f; } });
   c.form.set(key, { dn, f: best }); return best;
