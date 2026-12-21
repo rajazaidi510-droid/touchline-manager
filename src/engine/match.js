@@ -14,8 +14,8 @@ const K = {
   PRESS0: 0.17,          // press hit on build-up
   P_PROG: 0.345, P_LOSE1: 0.195,
   FOUL: 0.06,
-  GAP0: 1.3, GAPB: 0.28, GAP_W: { bu: 0.35, pr: 0.35 },
-  DAY_SD: 0.5, GK_SD: 0.6, FIN_SD: 0.4, XG_SD: 0.12, CONV_SD: 0.12,
+  GAP0: 1.3, GAPB: 0.34, GAP_W: { bu: 0.35, pr: 0.35 },
+  DAY_SD: 0.3, GK_SD: 0.4, FIN_SD: 0.25, XG_SD: 0.12, CONV_SD: 0.12,
   COMPACT: 0.08, SH_ATT: 0.7, Z1: 1, Z_MID: 0.05, Z_ATT: 0.09, Z_ATP: 0.0, Z_CV: 0.05, Z_CMP: 0.03, CH: 1, XGM: 1.12, TIE: 0.2, SCORE: 0.18, SH_EXP: 0.6, SH_OVA: 0.12, SH_BIAS: 0.2,
   CTR_REST: 0.2, CTR_PROG: 0.06, CTR_PRESS: 0.6, CTR_LINE: 0.6, CTR_WT: 0.05, CTR_ADJ: 0.4, DIR_PW: 0.25, DIR_PROG: 0.15,
   XG_CROSS: 0.082, XG_RUN: 0.20, XG_OPEN: 0.060, XG_LONG: 0.025, XG_CORNER: 0.070,
